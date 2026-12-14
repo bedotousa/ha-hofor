@@ -26,7 +26,8 @@ from .api import HoforAuthError, HoforClient, HoforConnectionError
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
-BACKFILL_DAYS = 3 * 365
+# History is imported from this day onward (owner wants 2026 and later only).
+BACKFILL_FROM = date(2026, 1, 1)
 CHUNK_DAYS = 360
 
 UNIT_MAP = {"m3": UnitOfVolume.CUBIC_METERS, "m³": UnitOfVolume.CUBIC_METERS}
@@ -77,7 +78,7 @@ class HoforCoordinator(DataUpdateCoordinator[dict]):
         else:
             last_start = None
             total = 0.0
-            start = today - timedelta(days=BACKFILL_DAYS)
+            start = BACKFILL_FROM
 
         rows: list[tuple[date, float, str]] = []
         cur = start
