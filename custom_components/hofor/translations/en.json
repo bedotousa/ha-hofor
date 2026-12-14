@@ -8,14 +8,27 @@
           "customer_number": "Kundenummer",
           "bs_number": "BS-nummer"
         }
+      },
+      "code": {
+        "title": "Engangskode fra HOFOR",
+        "description": "HOFOR har sendt en engangskode på mail. Skriv den her.",
+        "data": {
+          "code": "Engangskode"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Log ind hos HOFOR igen",
+        "description": "Forbindelsen til HOFOR er udløbet. Klik Send, så sender HOFOR en ny engangskode på mail."
       }
     },
     "error": {
       "invalid_auth": "Login fejlede. Tjek kundenummer og BS-nummer.",
-      "cannot_connect": "Kunne ikke forbinde til HOFOR."
+      "cannot_connect": "Kunne ikke forbinde til HOFOR.",
+      "invalid_code": "Koden blev ikke godkendt. Prøv igen."
     },
     "abort": {
-      "already_configured": "Denne konto er allerede sat op."
+      "already_configured": "Denne konto er allerede sat op.",
+      "reauth_successful": "Du er logget ind igen."
     }
   }
 }

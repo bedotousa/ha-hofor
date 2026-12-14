@@ -123,25 +123,84 @@ class HoforClient:
         except (aiohttp.ClientError, TimeoutError) as err:
             raise HoforConnectionError(str(err)) from err
 
-    async def login(self) -> None:
-        """Log in. Raises HoforAuthError if HOFOR refuses."""
+    async def _post(self, url: str, data: dict) -> tuple[str, str]:
+        try:
+            async with self._session.post(
+                urljoin(BASE_URL, url),
+                data=data,
+                timeout=aiohttp.ClientTimeout(total=30),
+            ) as resp:
+                return str(resp.url), await resp.text()
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise HoforConnectionError(str(err)) from err
+
+    @staticmethod
+    def _log_structure(label: str, url: str, html: str) -> _PageParser:
+        p = _PageParser()
+        try:
+            p.feed(html)
+        except Exception:  # noqa: BLE001
+            pass
+        _LOGGER.warning(
+            "HOFOR %s: final=%s title=%r forms=%s ids=%s",
+            label,
+            urlparse(url).path,
+            p.title.strip()[:80],
+            p.forms,
+            p.ids[:40],
+        )
+        return p
+
+    async def login_start(self) -> "OtpChallenge | None":
+        """Send customer number and BS number.
+
+        Returns an OtpChallenge when HOFOR asks for a code sent by mail,
+        None when logged in directly. Raises HoforAuthError if refused.
+        """
         await self._get(LOGIN_PATH + "?ReturnUrl=%2fProfile")
         data = {
             "BusinessPartnerLogonModel.BusinessPartnerId": self._customer,
             "BusinessPartnerLogonModel.ContractAccountId": self._bs,
         }
-        try:
-            async with self._session.post(
-                f"{BASE_URL}{LOGIN_PATH}?ReturnUrl=%2fProfile",
-                data=data,
-                timeout=aiohttp.ClientTimeout(total=30),
-            ) as resp:
-                final = str(resp.url)
-                body = await resp.text()
-        except (aiohttp.ClientError, TimeoutError) as err:
-            raise HoforConnectionError(str(err)) from err
-        if "/Account/LogOn" in final or "BusinessPartnerLogonModel" in body:
+        final, body = await self._post(f"{LOGIN_PATH}?ReturnUrl=%2fProfile", data)
+        challenge = _find_challenge(final, body)
+        self._log_structure("after login", final, body)
+        if challenge:
+            return challenge
+        if "BusinessPartnerLogonModel" in body:
             raise HoforAuthError("login refused")
+        return None
+
+    async def submit_code(self, challenge: "OtpChallenge", code: str) -> None:
+        """Send the code from the mail. Raises HoforAuthError if refused."""
+        data = dict(challenge.hidden)
+        for name in challenge.checkboxes:
+            data[name] = "true"
+        data[challenge.code_field] = code.strip()
+        final, body = await self._post(challenge.action, data)
+        self._log_structure("after code", final, body)
+        again = _find_challenge(final, body)
+        if again or "BusinessPartnerLogonModel" in body:
+            raise HoforAuthError("code refused")
+
+    async def is_logged_in(self) -> bool:
+        """True if the stored session still opens the profile page."""
+        final, body = await self._get("/Profile")
+        return "/Account/" not in final and "BusinessPartnerLogonModel" not in body
+
+    def export_cookies(self) -> list[dict]:
+        return [
+            {"name": c.key, "value": c.value, "domain": c["domain"], "path": c["path"]}
+            for c in self._session.cookie_jar
+        ]
+
+    def import_cookies(self, cookies: list[dict]) -> None:
+        from yarl import URL
+
+        for c in cookies or []:
+            self._session.cookie_jar.update_cookies(
+                {c["name"]: c["value"]}, response_url=URL(BASE_URL)
+            )
 
     async def discover(self, max_pages: int = 25) -> None:
         """Log the structure of the pages after login (links, forms, scripts).
@@ -217,3 +276,60 @@ class HoforClient:
                 _LOGGER.warning(
                     "HOFOR discovery script=%s len=%s urls=%s", u.path, len(js), found[:150]
                 )
+
+
+class OtpChallenge:
+    """A form asking for the code HOFOR sends by mail."""
+
+    def __init__(self, action: str, hidden: dict, code_field: str, checkboxes: list):
+        self.action = action
+        self.hidden = hidden
+        self.code_field = code_field
+        self.checkboxes = checkboxes
+
+
+class _FormParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.forms: list[dict] = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "form":
+            self.forms.append({"action": a.get("action") or "", "inputs": []})
+        elif tag == "input" and self.forms:
+            self.forms[-1]["inputs"].append(a)
+
+
+def _find_challenge(url: str, html: str) -> OtpChallenge | None:
+    low = html.lower()
+    if "/account/" not in url.lower() and not any(
+        w in low for w in ("engangskode", "verifikationskode", "bekræftelseskode", "sikkerhedskode")
+    ):
+        return None
+    p = _FormParser()
+    try:
+        p.feed(html)
+    except Exception:  # noqa: BLE001
+        return None
+    for form in p.forms:
+        hidden: dict = {}
+        code_field = None
+        checkboxes = []
+        for i in form["inputs"]:
+            name = i.get("name")
+            if not name:
+                continue
+            itype = (i.get("type") or "text").lower()
+            if itype == "hidden":
+                hidden[name] = i.get("value") or ""
+            elif itype == "checkbox":
+                if any(k in name.lower() for k in ("remember", "husk", "trust", "device")):
+                    checkboxes.append(name)
+            elif itype in ("text", "number", "tel", "password") and "BusinessPartnerLogonModel" not in name:
+                if code_field is None:
+                    code_field = name
+        if code_field and "search" not in code_field.lower():
+            action = urljoin(url, form["action"] or url)
+            return OtpChallenge(action, hidden, code_field, checkboxes)
+    return None

@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .api import HoforClient
-from .const import CONF_BS_NUMBER, CONF_CUSTOMER_NUMBER
+from .const import CONF_BS_NUMBER, CONF_COOKIES, CONF_CUSTOMER_NUMBER
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -22,9 +22,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         client = HoforClient(
             session, entry.data[CONF_CUSTOMER_NUMBER], entry.data[CONF_BS_NUMBER]
         )
+        client.import_cookies(entry.data.get(CONF_COOKIES, []))
         try:
-            await client.login()
-            _LOGGER.warning("HOFOR discovery: login ok")
+            if not await client.is_logged_in():
+                _LOGGER.warning("HOFOR: stored session is not logged in")
+                entry.async_start_reauth(hass)
+                return
+            _LOGGER.warning("HOFOR discovery: session ok")
             await client.discover()
             _LOGGER.warning("HOFOR discovery: done")
         except Exception as err:  # noqa: BLE001
