@@ -33,8 +33,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.warning("HOFOR discovery: done")
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("HOFOR discovery failed: %r", err)
-        finally:
-            await session.close()
 
     entry.async_create_background_task(hass, _discover(), "hofor_discovery")
     return True

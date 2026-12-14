@@ -34,8 +34,6 @@ class HoforConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _start(self, customer: str, bs: str) -> dict[str, str]:
         errors: dict[str, str] = {}
-        if self._session is not None:
-            await self._session.close()
         self._session = async_create_clientsession(self.hass)
         self._client = HoforClient(self._session, customer, bs)
         try:
@@ -87,9 +85,6 @@ class HoforConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _finish(self) -> ConfigFlowResult:
         assert self._client is not None
         data = {**self._data, CONF_COOKIES: self._client.export_cookies()}
-        if self._session is not None:
-            await self._session.close()
-            self._session = None
         if self.source == "reauth":
             return self.async_update_reload_and_abort(
                 self._get_reauth_entry(), data=data

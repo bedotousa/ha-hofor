@@ -12,6 +12,7 @@ import aiohttp
 from .const import BASE_URL, LOGIN_PATH
 
 _LOGGER = logging.getLogger(__name__)
+OTP_FIELD = "BusinessPartnerLogonModel.OTP"
 
 
 class HoforAuthError(Exception):
@@ -163,8 +164,24 @@ class HoforClient:
             "BusinessPartnerLogonModel.ContractAccountId": self._bs,
         }
         final, body = await self._post(f"{LOGIN_PATH}?ReturnUrl=%2fProfile", data)
-        challenge = _find_challenge(final, body)
         self._log_structure("after login", final, body)
+        if OTP_FIELD in body:
+            hidden = dict(data)
+            fp = _FormParser()
+            try:
+                fp.feed(body)
+            except Exception:  # noqa: BLE001
+                pass
+            for form in fp.forms:
+                names = [i.get("name") for i in form["inputs"]]
+                if OTP_FIELD in names:
+                    for i in form["inputs"]:
+                        if (i.get("type") or "").lower() == "hidden" and i.get("name"):
+                            hidden[i["name"]] = i.get("value") or ""
+            return OtpChallenge(
+                f"{BASE_URL}{LOGIN_PATH}?ReturnUrl=%2fProfile", hidden, OTP_FIELD, []
+            )
+        challenge = _find_challenge(final, body)
         if challenge:
             return challenge
         if "BusinessPartnerLogonModel" in body:
@@ -179,8 +196,7 @@ class HoforClient:
         data[challenge.code_field] = code.strip()
         final, body = await self._post(challenge.action, data)
         self._log_structure("after code", final, body)
-        again = _find_challenge(final, body)
-        if again or "BusinessPartnerLogonModel" in body:
+        if "BusinessPartnerLogonModel" in body or "/Account/LogOn" in final:
             raise HoforAuthError("code refused")
 
     async def is_logged_in(self) -> bool:
