@@ -245,92 +245,56 @@ class HoforClient:
             return False
         return status < 400
 
-    async def discover(self) -> None:
-        """Log what the consumption data looks like (own data, for development)."""
-        final, html = await self._get("/Consumption")
-        if "/Account/" in final:
-            _LOGGER.warning("HOFOR discovery: not logged in")
-            return
-        tables = re.findall(r"<table[^>]*>", html)
-        _LOGGER.warning("HOFOR v4 tables=%s", [t[:300] for t in tables])
-        meters = set(
-            re.findall(
-                r'data-installationid="([^"]+)"[^>]*data-serialnumber="([^"]+)"', html, re.I
-            )
-        ) | {
-            (b, a)
-            for a, b in re.findall(
-                r'data-serialnumber="([^"]+)"[^>]*data-installationid="([^"]+)"', html, re.I
-            )
-        }
-        for m in re.finditer(r'id="(Consumption[A-Za-z]+)"', html):
-            seg = html[m.end(): m.end() + 1500]
-            _LOGGER.warning(
-                "HOFOR v4 section %s: %s", m.group(1), " ".join(re.sub(r"<[^>]+>", " ", seg).split())[:400]
-            )
-        idx = html.find("GetForbrugJSON")
-        _LOGGER.warning("HOFOR v4 json js: %s", " ".join(html[max(0, idx - 1500): idx + 800].split()))
-        _LOGGER.warning("HOFOR v4 meters=%s", sorted(meters))
-        for inst, serial in sorted(meters):
-            for row in range(0, 3):
-                try:
-                    _, body = await self._get(
-                        f"/Consumption/GetForbrugJSON?installationId={inst}&serialNumber={serial}&rowindex={row}"
-                    )
-                except HoforConnectionError as err:
-                    body = repr(err)
-                _LOGGER.warning("HOFOR v4 json %s row=%s: %s", serial[-6:], row, body[:2500])
-            _, csv = await self._get(
-                f"/Consumption/GetForbrugCsv?installationId={inst}&serialNumber={serial}"
-            )
-            _LOGGER.warning("HOFOR v4 csv %s: %r", serial[-6:], csv[:1500])
-        # Single sign-on to hofor-forbrug.dk ("Se dit forbrug")
+    async def sso_forbrug(self) -> tuple[str, str]:
+        """Sign on to hofor-forbrug.dk through Tastselv Service. Returns (url, html)."""
         _, red = await self._get("/Consumption/RedirectToHOFORForbrug")
         tok = re.search(r'name="SSOToken"[^>]*value="([^"]*)"', red) or re.search(
             r'value="([^"]*)"[^>]*name="SSOToken"', red
         )
         if not tok:
-            _LOGGER.warning("HOFOR v4: no SSO token found")
-            return
+            raise HoforAuthError("no SSO token")
         try:
             async with self._session.post(
                 "https://hofor-forbrug.dk/wp-json/usr/auth",
                 data={"SSOToken": tok.group(1)},
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
-                sfinal = str(resp.url)
-                shtml = await resp.text()
-                hist = [str(h.url) for h in resp.history]
+                return str(resp.url), await resp.text()
         except (aiohttp.ClientError, TimeoutError) as err:
-            _LOGGER.warning("HOFOR v4 sso failed: %r", err)
-            return
+            raise HoforConnectionError(str(err)) from err
+
+    async def discover(self) -> None:
+        """Log how hofor-forbrug.dk loads its data (structure only, for development)."""
+        final, html = await self.sso_forbrug()
         p = _PageParser()
         try:
-            p.feed(shtml)
+            p.feed(html)
         except Exception:  # noqa: BLE001
             pass
-        js_urls = set()
         for chunk in p.inline_js:
-            js_urls.update(re.findall(r"https?://[^\s'\"]+|/wp-json/[^\s'\"]+", chunk))
-        _LOGGER.warning(
-            "HOFOR v4 sso final=%s history=%s len=%s title=%r links=%s forms=%s scripts=%s js_urls=%s ids=%s cookies=%s",
-            sfinal, [urlparse(h).path for h in hist], len(shtml), p.title.strip()[:80],
-            sorted({h for h, _ in p.links})[:60], p.forms, p.scripts, sorted(js_urls)[:80],
-            p.ids[:60], sorted({c.key + "@" + c["domain"] for c in self._session.cookie_jar}),
-        )
-        for src in p.scripts:
-            u = urlparse(urljoin(sfinal, src))
-            if "hofor-forbrug" not in u.netloc:
+            c = " ".join(chunk.split())
+            if any(k in c for k in ("ajax", "nonce", "hfo", "action", "meter", "maaler")):
+                c = re.sub(r"\b\d{6,}\b", "<n>", c)
+                _LOGGER.warning("HOFOR v5 inline js: %s", c[:3000])
+        _LOGGER.warning("HOFOR v5 data attrs: %s", sorted(p.data_attrs)[:80])
+        for tag in re.findall(r"<(?:select|option|button|input)[^>]*>", html)[:80]:
+            _LOGGER.warning("HOFOR v5 tag: %s", re.sub(r"\b\d{6,}\b", "<n>", tag)[:300])
+        async with self._session.get(
+            "https://hofor-forbrug.dk/wp-content/themes/dist/js/frontend.js?ver=20230207",
+            timeout=aiohttp.ClientTimeout(total=30),
+        ) as r:
+            js = await r.text()
+        keys = ("ajax", "action", "fetch(", "url", "nonce", "csv", "data:", "interval", "resolution", "period", "meter")
+        pos = sorted({m.start() for k in keys for m in re.finditer(re.escape(k), js)})
+        last = -10000
+        out = []
+        for i in pos:
+            if i - last < 400:
                 continue
-            if any(x in u.path.lower() for x in ("jquery", "wp-includes", "cookie")):
-                continue
-            try:
-                async with self._session.get(urljoin(sfinal, src), timeout=aiohttp.ClientTimeout(total=30)) as r:
-                    js = await r.text()
-            except (aiohttp.ClientError, TimeoutError):
-                continue
-            found = sorted(set(re.findall(r"/wp-json/[A-Za-z0-9_\-/]+|/api/[A-Za-z0-9_\-/]+", js)))
-            _LOGGER.warning("HOFOR v4 sso script=%s len=%s api=%s", u.path, len(js), found[:100])
+            last = i
+            out.append(" ".join(js[max(0, i - 200): i + 400].split()))
+        for n, s in enumerate(out[:40]):
+            _LOGGER.warning("HOFOR v5 frontend.js #%s: %s", n, s)
 
 class OtpChallenge:
     """A form asking for the code HOFOR sends by mail."""
