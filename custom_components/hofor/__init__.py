@@ -6,15 +6,19 @@ import logging
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.event import async_track_time_interval
 
 from .api import HoforClient, HoforConnectionError
 from .const import CONF_BS_NUMBER, CONF_COOKIES, CONF_CUSTOMER_NUMBER
+from .coordinator import HoforCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 KEEPALIVE_INTERVAL = timedelta(minutes=5)
+PLATFORMS = [Platform.SENSOR]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -24,8 +28,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         session, entry.data[CONF_CUSTOMER_NUMBER], entry.data[CONF_BS_NUMBER]
     )
     client.import_cookies(entry.data.get(CONF_COOKIES, []))
-    entry.runtime_data = client
-    state = {"reauth": False}
+
+    if not await _safe_logged_in(client):
+        raise ConfigEntryAuthFailed("HOFOR session ended")
 
     def _save_cookies() -> None:
         cookies = client.export_cookies()
@@ -34,15 +39,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 entry, data={**entry.data, CONF_COOKIES: cookies}
             )
 
-    def _need_reauth(reason: str) -> None:
-        if not state["reauth"]:
-            state["reauth"] = True
-            _LOGGER.warning("HOFOR: session ended (%s), asking for a new login", reason)
-            entry.async_start_reauth(hass)
+    coordinator = HoforCoordinator(hass, entry, client)
+    await coordinator.async_config_entry_first_refresh()
+    entry.runtime_data = coordinator
+    _save_cookies()
 
     async def _keep_alive(_now=None) -> None:
-        if state["reauth"]:
-            return
         try:
             ok = await client.keep_alive()
         except HoforConnectionError as err:
@@ -51,26 +53,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if ok:
             _save_cookies()
         else:
-            _need_reauth("keep-alive")
-
-    async def _start() -> None:
-        try:
-            if not await client.is_logged_in():
-                _need_reauth("startup")
-                return
-            _save_cookies()
-            await client.discover()
-            _LOGGER.warning("HOFOR discovery: done")
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("HOFOR discovery failed: %r", err)
+            _LOGGER.warning("HOFOR: session ended, asking for a new login")
+            entry.async_start_reauth(hass)
 
     entry.async_on_unload(
         async_track_time_interval(hass, _keep_alive, KEEPALIVE_INTERVAL)
     )
-    entry.async_create_background_task(hass, _start(), "hofor_start")
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def _safe_logged_in(client: HoforClient) -> bool:
+    try:
+        return await client.is_logged_in()
+    except HoforConnectionError:
+        return True  # network trouble: let the coordinator retry
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload."""
-    return True
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

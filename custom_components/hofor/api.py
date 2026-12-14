@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import date
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
@@ -152,7 +153,7 @@ class HoforClient:
             p.feed(html)
         except Exception:  # noqa: BLE001
             pass
-        _LOGGER.warning(
+        _LOGGER.debug(
             "HOFOR %s: final=%s title=%r forms=%s ids=%s",
             label,
             urlparse(url).path,
@@ -290,35 +291,68 @@ class HoforClient:
                 return unquote(c.value)
         return None
 
-    async def discover(self) -> None:
-        """Log the hofor-forbrug.dk data API answers (for development)."""
+    async def forbrug_contracts(self) -> tuple[str, list[dict]]:
+        """Sign on to hofor-forbrug.dk and return (access_key, contracts)."""
         await self.sso_forbrug()
-        async with self._session.get(
-            "https://hofor-forbrug.dk/wp-content/themes/dist/js/frontend.js?ver=20230207",
-            timeout=aiohttp.ClientTimeout(total=30),
-        ) as r:
-            js = await r.text()
-        for key in ("getDateRange = function", "generateDataDateObject = function", "getCSVData = function"):
-            i = js.find(key)
-            _LOGGER.warning("HOFOR v6 js %s: %s", key, " ".join(js[i: i + 2200].split()) if i >= 0 else "-")
         key = self.forbrug_access_key()
-        _LOGGER.warning("HOFOR v6 access_key found=%s len=%s", bool(key), len(key or ""))
         if not key:
-            return
-        cust = await self.forbrug_ajax({"action": "get_customer_data_from_key", "access_key": key})
-        rows = cust.get("data", []) if isinstance(cust, dict) else []
-        safe = []
-        for r in rows if isinstance(rows, list) else []:
-            safe.append({k: (v if k in ("ContractID", "InstallationNumber", "MeterNumber", "ContractSupplyType", "ContractType", "Unit", "SupplyType") else type(v).__name__) for k, v in r.items()})
-        _LOGGER.warning("HOFOR v6 customer status=%s keys=%s rows=%s", cust.get("status") if isinstance(cust, dict) else type(cust).__name__, list(cust.keys()) if isinstance(cust, dict) else None, safe)
-        for r in rows if isinstance(rows, list) else []:
-            cid, iid = r.get("ContractID"), r.get("InstallationNumber")
-            for sdate, edate in (("2026-12-01", "2026-12-14"), ("01-12-2026", "14-12-2026"), ("2026-12-01T00:00:00", "2026-12-14T23:59:59")):
-                res = await self.forbrug_ajax({"action": "get_csv_data", "iid": iid, "cid": cid, "access_key": key, "sdate": sdate, "edate": edate})
-                if isinstance(res, dict):
-                    _LOGGER.warning("HOFOR v6 csv cid=%s %s..%s status=%s filename=%s data=%r", cid, sdate, edate, res.get("status"), res.get("filename"), str(res.get("data"))[:1200])
-                else:
-                    _LOGGER.warning("HOFOR v6 csv cid=%s %s..%s raw=%r", cid, sdate, edate, str(res)[:600])
+            raise HoforAuthError("no access key from hofor-forbrug.dk")
+        cust = await self.forbrug_ajax(
+            {"action": "get_customer_data_from_key", "access_key": key}
+        )
+        rows = cust.get("data") if isinstance(cust, dict) else None
+        if not isinstance(rows, list):
+            raise HoforConnectionError("unexpected customer data")
+        contracts = [
+            {
+                "cid": r.get("ContractID"),
+                "iid": r.get("InstallationNumber"),
+                "meter": r.get("MeterNumber"),
+                "type": r.get("ContractSupplyType"),
+            }
+            for r in rows
+        ]
+        return key, contracts
+
+    async def forbrug_daily(
+        self, key: str, contract: dict, start: date, end: date
+    ) -> list[tuple[date, float, str]]:
+        """Daily consumption rows (day, amount, unit) between start and end."""
+        res = await self.forbrug_ajax(
+            {
+                "action": "get_csv_data",
+                "iid": contract["iid"],
+                "cid": contract["cid"],
+                "access_key": key,
+                "sdate": start.isoformat(),
+                "edate": end.isoformat(),
+            }
+        )
+        if not isinstance(res, dict) or res.get("status") != "success":
+            raise HoforConnectionError("csv request failed")
+        out: list[tuple[date, float, str]] = []
+        lines = str(res.get("data") or "").splitlines()
+        if not lines:
+            return out
+        header = [h.strip() for h in lines[0].lstrip("\ufeff").split(";")]
+        try:
+            i_date = header.index("Aflæsningsdato")
+            i_val = header.index("Forbrug")
+            i_unit = header.index("Måleenhed")
+        except ValueError:
+            i_date, i_val, i_unit = 0, len(header) - 2, len(header) - 1
+        for line in lines[1:]:
+            parts = line.split(";")
+            if len(parts) <= max(i_date, i_val, i_unit):
+                continue
+            try:
+                day = date.fromisoformat(parts[i_date].strip())
+                val = float(parts[i_val].strip().replace(".", "").replace(",", "."))
+            except ValueError:
+                continue
+            out.append((day, val, parts[i_unit].strip()))
+        out.sort()
+        return out
 
 class OtpChallenge:
     """A form asking for the code HOFOR sends by mail."""
