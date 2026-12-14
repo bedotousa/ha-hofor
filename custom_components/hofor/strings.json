@@ -1,0 +1,21 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "HOFOR Tastselv Service",
+        "description": "Log ind med kundenummer og BS-nummer (som på tastselvservice.dk).",
+        "data": {
+          "customer_number": "Kundenummer",
+          "bs_number": "BS-nummer"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Login fejlede. Tjek kundenummer og BS-nummer.",
+      "cannot_connect": "Kunne ikke forbinde til HOFOR."
+    },
+    "abort": {
+      "already_configured": "Denne konto er allerede sat op."
+    }
+  }
+}
