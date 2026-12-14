@@ -42,6 +42,9 @@ class _PageParser(HTMLParser):
         self.headers: list[str] = []
         self.data_attrs: set[str] = set()
         self.ids: list[str] = []
+        self.selects: dict[str, list[str]] = {}
+        self._sel: str | None = None
+        self._opt: str | None = None
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -69,6 +72,11 @@ class _PageParser(HTMLParser):
         elif tag == "th":
             self._in_th = True
             self._th_text = ""
+        if tag == "select":
+            self._sel = a.get("name") or a.get("id") or "?"
+            self.selects[self._sel] = []
+        elif tag == "option" and self._sel:
+            self.selects[self._sel].append(str(a.get("value"))[:40])
         if tag in ("canvas", "table", "div", "section") and a.get("id"):
             self.ids.append(f"{tag}#{a['id']}")
 
@@ -85,6 +93,8 @@ class _PageParser(HTMLParser):
                 self.headers.append(text[:40])
         elif tag == "script":
             self._in_script = False
+        elif tag == "select":
+            self._sel = None
 
     def handle_data(self, data):
         if self._in_title:
@@ -218,81 +228,76 @@ class HoforClient:
                 {c["name"]: c["value"]}, response_url=URL(BASE_URL)
             )
 
-    async def discover(self, max_pages: int = 25) -> None:
-        """Log the structure of the pages after login (links, forms, scripts).
+    async def keep_alive(self) -> bool:
+        """Ping the site so the session does not time out. True if still logged in."""
+        try:
+            async with self._session.post(
+                f"{BASE_URL}/Account/KeepAlive",
+                headers={"X-Requested-With": "XMLHttpRequest"},
+                timeout=aiohttp.ClientTimeout(total=30),
+                allow_redirects=False,
+            ) as resp:
+                status = resp.status
+                location = resp.headers.get("Location", "")
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise HoforConnectionError(str(err)) from err
+        if status in (301, 302, 303) and "LogOn" in location:
+            return False
+        return status < 400
 
-        Only structure is logged: URLs, form field names, table headers and
-        element ids. No text content of the pages.
-        """
+    async def discover(self) -> None:
+        """Log the structure of the consumption pages (no crawling of other pages)."""
         host = urlparse(BASE_URL).netloc
-        queue = ["/Profile"]
+        queue = ["/Consumption"]
         seen: set[str] = set()
         js_seen: set[str] = set()
-        while queue and len(seen) < max_pages:
+        while queue and len(seen) < 8:
             path = queue.pop(0)
             if path in seen:
                 continue
             seen.add(path)
-            try:
-                final, html = await self._get(path)
-            except HoforConnectionError as err:
-                _LOGGER.warning("HOFOR discovery: %s failed: %s", path, err)
-                continue
+            final, html = await self._get(path)
+            if "/Account/" in final:
+                _LOGGER.warning("HOFOR discovery: %s sent us to %s", path, urlparse(final).path)
+                return
             p = _PageParser()
             try:
                 p.feed(html)
             except Exception:  # noqa: BLE001
                 pass
             js_urls = set()
+            snippets = []
             for chunk in p.inline_js:
                 js_urls.update(_URL_IN_JS.findall(chunk))
                 js_urls.update(_AJAX_HINT.findall(chunk))
-            internal_links = []
+                for m in re.finditer(r"(url\s*:|\$\.(?:get|post|ajax|getJSON)|Highcharts|Chart\(|series|categories)", chunk):
+                    s = chunk[max(0, m.start() - 120): m.start() + 300]
+                    snippets.append(re.sub(r"\d{5,}", "<n>", " ".join(s.split())))
+            links = []
             for href, text in p.links:
                 u = urlparse(urljoin(final, href))
-                if u.netloc == host and not href.startswith("javascript"):
-                    internal_links.append(f"{u.path}{'?' + u.query if u.query else ''} [{text}]")
-                    lp = u.path.lower()
-                    if (
-                        u.path not in seen
-                        and "logoff" not in lp
-                        and "logout" not in lp
-                        and "move" not in lp
-                        and "pay" not in lp
-                        and "delete" not in lp
-                    ):
-                        queue.append(u.path)
+                if u.netloc != host:
+                    continue
+                links.append(f"{u.path}{'?' + u.query if u.query else ''} [{text}]")
+                if u.path.lower().startswith("/consumption") and u.path not in seen:
+                    queue.append(u.path + ("?" + u.query if u.query else ""))
             _LOGGER.warning(
-                "HOFOR discovery page=%s final=%s title=%r len=%s\n links=%s\n forms=%s\n"
-                " scripts=%s\n js_urls=%s\n data_attrs=%s\n th=%s\n ids=%s",
-                path,
-                urlparse(final).path,
-                p.title.strip()[:80],
-                len(html),
-                sorted(set(internal_links)),
-                p.forms,
-                p.scripts,
-                sorted(js_urls),
-                sorted(p.data_attrs),
-                p.headers[:40],
-                p.ids[:60],
+                "HOFOR consumption page=%s final=%s title=%r len=%s\n links=%s\n forms=%s\n"
+                " selects=%s\n scripts=%s\n js_urls=%s\n th=%s\n ids=%s\n snippets=%s",
+                path, urlparse(final).path, p.title.strip()[:80], len(html),
+                sorted(set(links)), p.forms, p.selects, p.scripts, sorted(js_urls),
+                p.headers[:40], p.ids[:80], snippets[:15],
             )
             for src in p.scripts:
                 u = urlparse(urljoin(final, src))
                 if u.netloc != host or src in js_seen:
                     continue
-                if any(x in u.path.lower() for x in ("jquery", "bootstrap", "modernizr", "cookie", "gtm")):
+                if any(x in u.path.lower() for x in ("jquery", "bootstrap", "modernizr", "cookie", "idletimer", "validate", "are-you-sure")):
                     continue
                 js_seen.add(src)
-                try:
-                    _, js = await self._get(u.path + ("?" + u.query if u.query else ""))
-                except HoforConnectionError:
-                    continue
+                _, js = await self._get(u.path + ("?" + u.query if u.query else ""))
                 found = sorted(set(_URL_IN_JS.findall(js)) | set(_AJAX_HINT.findall(js)))
-                _LOGGER.warning(
-                    "HOFOR discovery script=%s len=%s urls=%s", u.path, len(js), found[:150]
-                )
-
+                _LOGGER.warning("HOFOR consumption script=%s len=%s urls=%s", u.path, len(js), found[:150])
 
 class OtpChallenge:
     """A form asking for the code HOFOR sends by mail."""
