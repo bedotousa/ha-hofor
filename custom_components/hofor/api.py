@@ -263,38 +263,62 @@ class HoforClient:
         except (aiohttp.ClientError, TimeoutError) as err:
             raise HoforConnectionError(str(err)) from err
 
-    async def discover(self) -> None:
-        """Log how hofor-forbrug.dk loads its data (structure only, for development)."""
-        final, html = await self.sso_forbrug()
-        p = _PageParser()
+    async def forbrug_ajax(self, data: dict) -> dict | list | str:
+        """POST to hofor-forbrug.dk admin-ajax.php."""
         try:
-            p.feed(html)
-        except Exception:  # noqa: BLE001
-            pass
-        for chunk in p.inline_js:
-            c = " ".join(chunk.split())
-            if any(k in c for k in ("ajax", "nonce", "hfo", "action", "meter", "maaler")):
-                c = re.sub(r"\b\d{6,}\b", "<n>", c)
-                _LOGGER.warning("HOFOR v5 inline js: %s", c[:3000])
-        _LOGGER.warning("HOFOR v5 data attrs: %s", sorted(p.data_attrs)[:80])
-        for tag in re.findall(r"<(?:select|option|button|input)[^>]*>", html)[:80]:
-            _LOGGER.warning("HOFOR v5 tag: %s", re.sub(r"\b\d{6,}\b", "<n>", tag)[:300])
+            async with self._session.post(
+                "https://hofor-forbrug.dk/wp-admin/admin-ajax.php",
+                data=data,
+                headers={"X-Requested-With": "XMLHttpRequest"},
+                timeout=aiohttp.ClientTimeout(total=120),
+            ) as resp:
+                text = await resp.text()
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise HoforConnectionError(str(err)) from err
+        try:
+            import json
+
+            return json.loads(text)
+        except ValueError:
+            return text
+
+    def forbrug_access_key(self) -> str | None:
+        for c in self._session.cookie_jar:
+            if c.key == "access_key" and "hofor-forbrug" in c["domain"]:
+                from urllib.parse import unquote
+
+                return unquote(c.value)
+        return None
+
+    async def discover(self) -> None:
+        """Log the hofor-forbrug.dk data API answers (for development)."""
+        await self.sso_forbrug()
         async with self._session.get(
             "https://hofor-forbrug.dk/wp-content/themes/dist/js/frontend.js?ver=20230207",
             timeout=aiohttp.ClientTimeout(total=30),
         ) as r:
             js = await r.text()
-        keys = ("ajax", "action", "fetch(", "url", "nonce", "csv", "data:", "interval", "resolution", "period", "meter")
-        pos = sorted({m.start() for k in keys for m in re.finditer(re.escape(k), js)})
-        last = -10000
-        out = []
-        for i in pos:
-            if i - last < 400:
-                continue
-            last = i
-            out.append(" ".join(js[max(0, i - 200): i + 400].split()))
-        for n, s in enumerate(out[:40]):
-            _LOGGER.warning("HOFOR v5 frontend.js #%s: %s", n, s)
+        for key in ("getDateRange = function", "generateDataDateObject = function", "getCSVData = function"):
+            i = js.find(key)
+            _LOGGER.warning("HOFOR v6 js %s: %s", key, " ".join(js[i: i + 2200].split()) if i >= 0 else "-")
+        key = self.forbrug_access_key()
+        _LOGGER.warning("HOFOR v6 access_key found=%s len=%s", bool(key), len(key or ""))
+        if not key:
+            return
+        cust = await self.forbrug_ajax({"action": "get_customer_data_from_key", "access_key": key})
+        rows = cust.get("data", []) if isinstance(cust, dict) else []
+        safe = []
+        for r in rows if isinstance(rows, list) else []:
+            safe.append({k: (v if k in ("ContractID", "InstallationNumber", "MeterNumber", "ContractSupplyType", "ContractType", "Unit", "SupplyType") else type(v).__name__) for k, v in r.items()})
+        _LOGGER.warning("HOFOR v6 customer status=%s keys=%s rows=%s", cust.get("status") if isinstance(cust, dict) else type(cust).__name__, list(cust.keys()) if isinstance(cust, dict) else None, safe)
+        for r in rows if isinstance(rows, list) else []:
+            cid, iid = r.get("ContractID"), r.get("InstallationNumber")
+            for sdate, edate in (("2026-12-01", "2026-12-14"), ("01-12-2026", "14-12-2026"), ("2026-12-01T00:00:00", "2026-12-14T23:59:59")):
+                res = await self.forbrug_ajax({"action": "get_csv_data", "iid": iid, "cid": cid, "access_key": key, "sdate": sdate, "edate": edate})
+                if isinstance(res, dict):
+                    _LOGGER.warning("HOFOR v6 csv cid=%s %s..%s status=%s filename=%s data=%r", cid, sdate, edate, res.get("status"), res.get("filename"), str(res.get("data"))[:1200])
+                else:
+                    _LOGGER.warning("HOFOR v6 csv cid=%s %s..%s raw=%r", cid, sdate, edate, str(res)[:600])
 
 class OtpChallenge:
     """A form asking for the code HOFOR sends by mail."""
