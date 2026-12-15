@@ -124,7 +124,10 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
         # last known Eloverblik tariff profile, kept in the entry so a restart (when the
         # Eloverblik sensor is not ready yet) never prices electricity without tariffs
         self._tariffs: list[float] = list(entry.data.get("el_tariffs") or [])
-        self._grid_periods: list[tuple[datetime, datetime | None, list[float]]] = []
+        self._grid_periods: list[tuple[datetime, datetime | None, list[float]]] = [
+            (datetime.fromisoformat(a), datetime.fromisoformat(b) if b else None, list(p))
+            for a, b, p in entry.data.get("grid_periods") or []
+        ]
         self._grid_fetched: date | None = None
 
     async def _update_grid_tariffs(self, today: date) -> None:
@@ -161,6 +164,11 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
         if periods:
             self._grid_periods = sorted(periods, key=lambda p: p[0])
             self._grid_fetched = today
+            stored = [[a.isoformat(), b.isoformat() if b else None, p] for a, b, p in self._grid_periods]
+            if stored != self.config_entry.data.get("grid_periods"):
+                self.hass.config_entries.async_update_entry(
+                    self.config_entry, data={**self.config_entry.data, "grid_periods": stored}
+                )
 
     def _grid_at(self, when: datetime) -> float | None:
         local = dt_util.as_local(when)
