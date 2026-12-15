@@ -13,7 +13,7 @@ from .sensor import economy_device
 
 # (utility, setting, name, unit, min, max, step, icon)
 NUMBERS = (
-    ("el", "price", "El pris pr. kWh (alt inkl.)", "kr/kWh", 0, 10, 0.01, "mdi:cash"),
+    ("el", "markup", "El tillæg pr. kWh (elselskab, ekskl. moms)", "kr/kWh", 0, 5, 0.001, "mdi:cash-plus"),
     ("el", "fixed", "El faste udgifter pr. år", "kr", 0, 50000, 1, "mdi:cash-lock"),
     ("el", "aconto", "El aconto pr. år", "kr", 0, 100000, 1, "mdi:calendar-cash"),
     ("el", "rates", "El rater pr. år", None, 1, 12, 1, "mdi:counter"),

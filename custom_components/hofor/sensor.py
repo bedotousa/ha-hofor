@@ -22,7 +22,7 @@ ECONOMY_SENSORS = (
     # (value key, name, icon)
     ("cost", "udgift i år", "mdi:cash-multiple"),
     ("expected", "forventet udgift hele året", "mdi:crystal-ball"),
-    ("paid", "aconto betalt i år", "mdi:cash-check"),
+    ("paid", "betalt i år", "mdi:cash-check"),
     ("settlement", "forventet efterregning", "mdi:scale-balance"),
 )
 
@@ -210,6 +210,8 @@ class MoneySensor(CoordinatorEntity[EconomyCoordinator], SensorEntity):
     def extra_state_attributes(self):
         info = self._info or {}
         attrs = {"aconto_hele_året": info.get("aconto_year")}
+        if info.get("billing"):
+            attrs["afregning"] = info["billing"]
         if self._value == "settlement":
             attrs["forklaring"] = "Plus = du skal betale ekstra, minus = du får penge tilbage"
         if self._key != "total":

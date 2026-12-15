@@ -24,6 +24,7 @@ from homeassistant.components.recorder.statistics import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
@@ -32,13 +33,17 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 COST_FROM = date(2026, 1, 1)
 FORECAST_DAYS = 28
+SPOT_URL = "https://api.energidataservice.dk/dataset/DayAheadPrices"
+SPOT_AREA = "DK2"
+TARIFF_ENTITY = "sensor.eloverblik_tariff_sum"  # kr/kWh excl. moms, attribute "hourly"
+MOMS = 1.25
 
 # Albertslund Forsyning, MWh-takst incl. moms, kr/MWh per month (takstblad 2026)
 HEAT_MWH_PRICES: dict[int, list[float]] = {
     2026: [1014.26, 982.45, 949.82, 878.68, 752.14, 720.01,
            716.05, 756.73, 772.39, 817.48, 945.73, 974.39],
 }
-HEAT_KW_PRICE = {2026: 2469.60}  # kr per kW per year
+HEAT_KW_PRICE = {2026: 2469.60, 2027: 2521.50}  # kr per kW per year
 HEAT_METER_FEE = {2026: 328.93}  # kr per meter per year
 
 
@@ -60,7 +65,7 @@ class Utility:
 
 UTILITIES = (
     Utility("el", "El", "grid", "kWh", {"energy": "kWh"},
-            {"price": 2.50, "fixed": 0.0, "aconto": 0.0, "rates": 12}),
+            {"markup": 0.0, "fixed": 0.0, "aconto": 0.0, "rates": 12}),
     Utility("vand", "Vand", "water", "m³", {"volume": "m³"},
             {"price": 78.53, "fixed": 0.0, "aconto": 0.0, "rates": 4}),
     Utility("varme", "Varme", "gas", "MWh", {"energy": "MWh"},
@@ -104,10 +109,52 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
             update_interval=timedelta(hours=1),
         )
         self._written: dict[str, tuple] = {}
+        self._spot: dict[datetime, float] = {}  # UTC hour -> kr/kWh excl. moms
+        self._tariffs: list[float] = []
 
-    def unit_price(self, util: Utility, when: date) -> float:
+    async def _update_spot(self, now: datetime) -> None:
+        """Hourly day-ahead prices from Energi Data Service (public, no key)."""
+        if self._spot:
+            first = (max(self._spot) - timedelta(days=2)).date()
+        else:
+            first = COST_FROM - timedelta(days=1)
+        params = {
+            "start": first.isoformat(),
+            "end": (now.date() + timedelta(days=2)).isoformat(),
+            "filter": '{"PriceArea":["%s"]}' % SPOT_AREA,
+            "columns": "TimeUTC,DayAheadPriceDKK",
+            "limit": "0",
+        }
+        try:
+            resp = await async_get_clientsession(self.hass).get(SPOT_URL, params=params, timeout=60)
+            resp.raise_for_status()
+            records = (await resp.json()).get("records") or []
+        except Exception as err:  # noqa: BLE001 - keep last prices on any failure
+            _LOGGER.warning("Energi Data Service: could not read spot prices: %s", err)
+            return
+        sums: dict[datetime, list[float]] = {}
+        for rec in records:
+            price = rec.get("DayAheadPriceDKK")
+            if price is None or not rec.get("TimeUTC"):
+                continue
+            t = datetime.fromisoformat(rec["TimeUTC"]).replace(tzinfo=dt_util.UTC)
+            sums.setdefault(t.replace(minute=0, second=0), []).append(price)
+        for hour, vals in sums.items():
+            self._spot[hour] = sum(vals) / len(vals) / 1000  # kr/MWh -> kr/kWh
+
+    def _spot_at(self, when: datetime) -> float:
+        hour = dt_util.as_utc(when).replace(minute=0, second=0, microsecond=0)
+        if hour in self._spot:
+            return self._spot[hour]
+        return sum(self._spot.values()) / len(self._spot) if self._spot else 0.0
+
+    def unit_price(self, util: Utility, when: datetime) -> float:
         if util.key == "varme":
             return _for_year(HEAT_MWH_PRICES, when.year)[when.month - 1]
+        if util.key == "el":
+            tariff = self._tariffs[when.hour] if len(self._tariffs) == 24 else 0.0
+            markup = setting(self.config_entry, util, "markup")
+            return (self._spot_at(when) + markup + tariff) * MOMS
         return setting(self.config_entry, util, "price")
 
     def fixed_per_year(self, util: Utility, year: int) -> float:
@@ -136,6 +183,12 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
     async def _async_update_data(self) -> dict:
         sources = await self._energy_sources()
         now = dt_util.now()
+        if _source_stat(sources, "grid"):
+            await self._update_spot(now)
+            state = self.hass.states.get(TARIFF_ENTITY)
+            hourly = state.attributes.get("hourly") if state else None
+            if isinstance(hourly, list) and len(hourly) == 24:
+                self._tariffs = [float(x) for x in hourly]
         today = now.date()
         year_start = dt_util.start_of_local_day(date(today.year, 1, 1))
         days_in_year = (date(today.year + 1, 1, 1) - date(today.year, 1, 1)).days
@@ -155,7 +208,7 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
             stats: list[StatisticData] = []
             total = 0.0
             for start, change in rows:
-                cost = change * self.unit_price(util, start.date())
+                cost = change * self.unit_price(util, start)
                 total += cost
                 stats.append(StatisticData(start=start, state=cost, sum=total))
             # rewrite the whole year only when prices changed, else the last weeks
@@ -183,12 +236,12 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
             # this year
             year_rows = [(s, c) for s, c in rows if s >= year_start]
             used = sum(c for _, c in year_rows)
-            variable = sum(c * self.unit_price(util, s.date()) for s, c in year_rows)
+            variable = sum(c * self.unit_price(util, s) for s, c in year_rows)
             months: dict[str, dict] = {}
             for s, c in year_rows:
                 m = months.setdefault(s.strftime("%Y-%m"), {"forbrug": 0.0, "kr": 0.0})
                 m["forbrug"] += c
-                m["kr"] += c * self.unit_price(util, s.date())
+                m["kr"] += c * self.unit_price(util, s)
             with_data = [s for s, c in year_rows if c]
             last_day = max(with_data).date() if with_data else None
 
@@ -197,11 +250,20 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
             daily_avg = 0.0
             if last_day:
                 window_start = last_day - timedelta(days=FORECAST_DAYS - 1)
-                window = sum(c for s, c in year_rows if window_start <= s.date() <= last_day)
+                in_window = [(s, c) for s, c in year_rows if window_start <= s.date() <= last_day]
+                window = sum(c for _, c in in_window)
                 daily_avg = window / FORECAST_DAYS
+                # average price actually paid in the window (el varies by the hour)
+                avg_price = (
+                    sum(c * self.unit_price(util, s) for s, c in in_window) / window if window else 0.0
+                )
                 day = last_day + timedelta(days=1)
                 while day.year == today.year:
-                    forecast_variable += daily_avg * self.unit_price(util, day)
+                    price = (
+                        avg_price if util.key == "el"
+                        else self.unit_price(util, dt_util.start_of_local_day(day))
+                    )
+                    forecast_variable += daily_avg * price
                     day += timedelta(days=1)
 
             fixed_year = self.fixed_per_year(util, today.year)
@@ -209,8 +271,18 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
             fixed_so_far = fixed_year * elapsed / days_in_year
             aconto_year = setting(self.config_entry, util, "aconto")
             rates = int(setting(self.config_entry, util, "rates"))
-            paid = aconto_year / max(1, rates) * _rates_due(today, rates) if aconto_year else 0.0
             expected = forecast_variable + fixed_year
+            if aconto_year:
+                paid = aconto_year / max(1, rates) * _rates_due(today, rates)
+                settlement = expected - aconto_year
+                billing = "aconto"
+            else:
+                # no aconto: billed after use, month by month (paid up to last month)
+                month_start = dt_util.start_of_local_day(date(today.year, today.month, 1))
+                paid = sum(c * self.unit_price(util, s) for s, c in year_rows if s < month_start)
+                paid += fixed_year * (today.month - 1) / 12
+                settlement = 0.0
+                billing = "efter forbrug"
 
             result[util.key] = {
                 "statistic_id": stat_id,
@@ -221,7 +293,8 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
                 "expected": expected,
                 "aconto_year": aconto_year,
                 "paid": paid,
-                "settlement": expected - aconto_year if aconto_year else None,
+                "settlement": settlement,
+                "billing": billing,
                 "last_day": last_day.isoformat() if last_day else None,
                 "daily_avg": daily_avg,
                 "months": {
@@ -236,7 +309,6 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
             "expected": sum(v["expected"] for v in parts),
             "aconto_year": sum(v["aconto_year"] for v in parts),
             "paid": sum(v["paid"] for v in parts),
-            "settlement": sum(v["settlement"] for v in parts if v["settlement"] is not None)
-            if any(v["settlement"] is not None for v in parts) else None,
+            "settlement": sum(v["settlement"] for v in parts),
         }
         return result
