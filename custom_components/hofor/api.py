@@ -162,6 +162,98 @@ _BILLING_WORDS = re.compile(
 _NEVER = re.compile(r"log\s*off|loggingoff|logout|logon|logoff|signout", re.IGNORECASE)
 
 
+_DOC_ROW = re.compile(r"<tr class='DocRow'(.*?)</tr>", re.S)
+
+
+def _cell(row: str, cls: str) -> str:
+    m = re.search(r'class=["\']' + cls + r'["\']>(.*?)</td>', row, re.S)
+    return " ".join(re.sub(r"<[^>]+>", " ", m.group(1)).split()) if m else ""
+
+
+def parse_documents(html: str) -> list[dict]:
+    """Rows of the bill list (Regninger)."""
+    docs = []
+    for m in _DOC_ROW.finditer(html):
+        row = m.group(1)
+        attr = dict(re.findall(r"data-(arcdocid|archivid|bdsdocid|doctype)='([^']*)'", row))
+        docs.append(
+            {
+                "number": _cell(row, "DocNumber"),
+                "due": _cell(row, "DueDate"),
+                "kind": _cell(row, "DocType"),
+                "amount": _cell(row, "Amount"),
+                "status": _cell(row, "DocStatus"),
+                "paid": _cell(row, "PayDate"),
+                **{k: attr.get(k, "") for k in ("arcdocid", "archivid", "bdsdocid", "doctype")},
+            }
+        )
+    return docs
+
+
+def _pdf_string(raw: bytes) -> str:
+    out = bytearray()
+    i = 0
+    while i < len(raw):
+        c = raw[i]
+        if c == 0x5C and i + 1 < len(raw):
+            n = raw[i + 1]
+            if 0x30 <= n <= 0x37:
+                j = i + 1
+                oct_ = b""
+                while j < len(raw) and len(oct_) < 3 and 0x30 <= raw[j] <= 0x37:
+                    oct_ += bytes([raw[j]])
+                    j += 1
+                out.append(int(oct_, 8) & 0xFF)
+                i = j
+                continue
+            out.append({0x6E: 10, 0x72: 13, 0x74: 9}.get(n, n))
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return out.decode("cp1252", "replace")
+
+
+def pdf_text(pdf: bytes) -> str:
+    """Rough text of a simple PDF (enough to read amounts on a bill)."""
+    import zlib
+
+    parts: list[str] = []
+    import base64
+
+    for m in re.finditer(rb"stream\r?\n(.*?)\s*endstream", pdf, re.S):
+        data = m.group(1)
+        if data.endswith(b"~>"):
+            try:
+                data = base64.a85decode(data[:-2])
+            except ValueError:
+                pass
+        try:
+            data = zlib.decompress(data)
+        except zlib.error:
+            pass
+        if b"Tj" not in data and b"TJ" not in data:
+            continue
+        line: list[str] = []
+        for t in re.finditer(rb"\[(.*?)\]\s*TJ|\((.*?)(?<!\\)\)\s*Tj|<([0-9A-Fa-f]+)>\s*Tj|(T\*|Td|TD|Tm|ET)", data, re.S):
+            if t.group(4):
+                if line:
+                    parts.append("".join(line))
+                    line = []
+            elif t.group(3):
+                try:
+                    line.append(bytes.fromhex(t.group(3).decode()).decode("cp1252", "replace"))
+                except ValueError:
+                    pass
+            elif t.group(2) is not None:
+                line.append(_pdf_string(t.group(2)))
+            else:
+                line.append("".join(_pdf_string(x) for x in re.findall(rb"\((.*?)(?<!\\)\)", t.group(1), re.S)))
+        if line:
+            parts.append("".join(line))
+    return " | ".join(p.strip() for p in parts if p.strip())
+
+
 class HoforClient:
     """Logs in with customer number and BS number and reads pages."""
 
@@ -293,6 +385,18 @@ class HoforClient:
             return False
         return status < 400
 
+    async def get_document(self, doc: dict) -> bytes:
+        """The PDF of one bill."""
+        url = (
+            f"{BASE_URL}/Document/GetDocument?arcdocid={doc['arcdocid']}"
+            f"&archivid={doc['archivid']}&bdsdocid={doc['bdsdocid']}&doctype={doc['doctype']}"
+        )
+        try:
+            async with self._session.get(url, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+                return await resp.read()
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise HoforConnectionError(str(err)) from err
+
     async def billing_discovery(self) -> None:
         """Log where bills and payments live (one time, to build the reader)."""
         seen: set[str] = set()
@@ -341,13 +445,15 @@ class HoforClient:
                 )
                 for m in sorted(set(re.findall(r'(?:href|onclick|data-[a-z-]+)="([^"]*(?:Pdf|PDF|pdf|Show|Get)[^"]*)"', html)))[:20]:
                     _LOGGER.warning("HOFOR billing doc-attr %s", m[:200])
-                for m in re.finditer(r"GetDocument[^s]", html):
+                for doc in parse_documents(html):
+                    if not doc["due"].endswith("2026") or not doc["arcdocid"]:
+                        continue
+                    pdf = await self.get_document(doc)
                     _LOGGER.warning(
-                        "HOFOR billing getdoc %s", html[max(0, m.start() - 700) : m.start() + 500]
+                        "HOFOR billing pdf %s %s %s bytes=%s text=%s",
+                        doc["number"], doc["kind"], doc["amount"], len(pdf),
+                        pdf_text(pdf)[:6000],
                     )
-                i = html.find("3901156746")
-                if i > 0:
-                    _LOGGER.warning("HOFOR billing row %s", html[i - 200 : i + 1800])
             for h, txt in links:
                 base = h.split("#")[0]
                 if base and base not in seen and (
