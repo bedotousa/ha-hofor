@@ -49,11 +49,18 @@ class HoforCoordinator(DataUpdateCoordinator[dict]):
             update_interval=timedelta(hours=4),
         )
         self.client = client
+        self._billing_logged = False
 
     async def _async_update_data(self) -> dict:
         try:
             if not await self.client.is_logged_in():
                 raise ConfigEntryAuthFailed("HOFOR session ended")
+            if not self._billing_logged:
+                self._billing_logged = True
+                try:
+                    await self.client.billing_discovery()
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.warning("HOFOR billing discovery failed: %s", err)
             key, contracts = await self.client.forbrug_contracts()
             result: dict = {}
             for contract in contracts:

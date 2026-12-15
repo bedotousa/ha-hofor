@@ -115,6 +115,53 @@ _AJAX_HINT = re.compile(
 )
 
 
+class _TableText(HTMLParser):
+    """Reads table rows and money-looking text lines of a page."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: list[list[str]] = []
+        self._row: list[str] | None = None
+        self._cell: str | None = None
+        self._skip = 0
+        self.text: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self._skip += 1
+        elif tag == "tr":
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = ""
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self._skip = max(0, self._skip - 1)
+        elif tag in ("td", "th") and self._row is not None and self._cell is not None:
+            self._row.append(" ".join(self._cell.split())[:60])
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            if any(self._row):
+                self.rows.append(self._row)
+            self._row = None
+
+    def handle_data(self, data):
+        if self._skip:
+            return
+        if self._cell is not None:
+            self._cell += data
+        t = " ".join(data.split())
+        if t and re.search(r"\d", t) and re.search(r"kr|,\d\d|\d{2}[-.]\d{2}", t):
+            self.text.append(t[:80])
+
+
+_BILLING_WORDS = re.compile(
+    r"regning|faktura|invoice|betal|saldo|postering|konto|account|aconto|opg|bill",
+    re.IGNORECASE,
+)
+_NEVER = re.compile(r"log\s*off|loggingoff|logout|logon|logoff|signout", re.IGNORECASE)
+
+
 class HoforClient:
     """Logs in with customer number and BS number and reads pages."""
 
@@ -245,6 +292,49 @@ class HoforClient:
         if status in (301, 302, 303) and "LogOn" in location:
             return False
         return status < 400
+
+    async def billing_discovery(self) -> None:
+        """Log where bills and payments live (one time, to build the reader)."""
+        seen: set[str] = set()
+        queue = ["/Profile"]
+        pages = 0
+        while queue and pages < 12:
+            path = queue.pop(0)
+            if path in seen or _NEVER.search(path):
+                continue
+            seen.add(path)
+            pages += 1
+            final, html = await self._get(path)
+            if "/Account/" in final:
+                _LOGGER.warning("HOFOR billing: %s sent to login, stopping", path)
+                return
+            p = _PageParser()
+            t = _TableText()
+            try:
+                p.feed(html)
+                t.feed(html)
+            except Exception:  # noqa: BLE001
+                pass
+            links = [
+                (h, txt)
+                for h, txt in p.links
+                if h.startswith("/") and not _NEVER.search(h) and not _NEVER.search(txt)
+            ]
+            _LOGGER.warning(
+                "HOFOR billing page %s title=%r links=%s forms=%s rows=%s money=%s",
+                urlparse(final).path,
+                p.title.strip()[:60],
+                links[:60],
+                [f.get("action") for f in p.forms],
+                t.rows[:40],
+                t.text[:40],
+            )
+            for h, txt in links:
+                base = h.split("#")[0]
+                if base and base not in seen and (
+                    _BILLING_WORDS.search(h) or _BILLING_WORDS.search(txt)
+                ):
+                    queue.append(base)
 
     async def sso_forbrug(self) -> tuple[str, str]:
         """Sign on to hofor-forbrug.dk through Tastselv Service. Returns (url, html)."""
