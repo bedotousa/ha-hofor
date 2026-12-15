@@ -8,6 +8,7 @@ district heating), prices them, and keeps:
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -36,6 +37,11 @@ FORECAST_DAYS = 28
 SPOT_URL = "https://api.energidataservice.dk/dataset/DayAheadPrices"
 SPOT_AREA = "DK2"
 TARIFF_ENTITY = "sensor.eloverblik_tariff_sum"  # kr/kWh excl. moms, attribute "hourly"
+PRICELIST_URL = "https://api.energidataservice.dk/dataset/DatahubPricelist"
+# the grid company's hourly tariff (Radius Elnet, "Nettarif C"); its history lets past
+# hours use the tariff that applied then. The rest of the tariff sum (Energinet, elafgift)
+# is taken from Eloverblik as today's difference.
+GRID_TARIFF = {"ChargeTypeCode": ["DT_C_01"], "GLN_Number": ["5790000705689"]}
 MOMS = 1.25
 
 # Albertslund Forsyning, MWh-takst incl. moms, kr/MWh per month (takstblad 2026)
@@ -111,6 +117,61 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
         self._written: dict[str, tuple] = {}
         self._spot: dict[datetime, float] = {}  # UTC hour -> kr/kWh excl. moms
         self._tariffs: list[float] = []
+        self._grid_periods: list[tuple[datetime, datetime | None, list[float]]] = []
+        self._grid_fetched: date | None = None
+
+    async def _update_grid_tariffs(self, today: date) -> None:
+        if self._grid_fetched == today:
+            return
+        params = {
+            "filter": json.dumps(GRID_TARIFF),
+            "start": (COST_FROM - timedelta(days=400)).isoformat(),
+            "limit": "0",
+        }
+        try:
+            resp = await async_get_clientsession(self.hass).get(PRICELIST_URL, params=params, timeout=60)
+            resp.raise_for_status()
+            records = (await resp.json()).get("records") or []
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Energi Data Service: could not read grid tariffs: %s", err)
+            return
+        periods = []
+        for rec in records:
+            try:
+                start = datetime.fromisoformat(rec["ValidFrom"]).replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+                end = (
+                    datetime.fromisoformat(rec["ValidTo"]).replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+                    if rec.get("ValidTo") else None
+                )
+                first = float(rec["Price1"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            prices = [
+                float(rec[f"Price{h}"]) if rec.get(f"Price{h}") is not None else first
+                for h in range(1, 25)
+            ]
+            periods.append((start, end, prices))
+        if periods:
+            self._grid_periods = sorted(periods, key=lambda p: p[0])
+            self._grid_fetched = today
+
+    def _grid_at(self, when: datetime) -> float | None:
+        local = dt_util.as_local(when)
+        found = None
+        for start, end, prices in self._grid_periods:
+            if start <= local and (end is None or local < end):
+                found = prices[local.hour]  # newest matching period wins
+        return found
+
+    def _tariff_at(self, when: datetime) -> float:
+        """Tariff sum excl. moms for this hour, using the grid tariff that applied then."""
+        hour = dt_util.as_local(when).hour
+        today_sum = self._tariffs[hour] if len(self._tariffs) == 24 else None
+        grid_then = self._grid_at(when)
+        grid_now = self._grid_at(dt_util.now().replace(hour=hour, minute=0, second=0, microsecond=0))
+        if grid_then is None or grid_now is None or today_sum is None:
+            return today_sum or 0.0
+        return grid_then + max(0.0, today_sum - grid_now)
 
     async def _update_spot(self, now: datetime) -> None:
         """Hourly day-ahead prices from Energi Data Service (public, no key)."""
@@ -152,7 +213,7 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
         if util.key == "varme":
             return _for_year(HEAT_MWH_PRICES, when.year)[when.month - 1]
         if util.key == "el":
-            tariff = self._tariffs[when.hour] if len(self._tariffs) == 24 else 0.0
+            tariff = self._tariff_at(when)
             markup = setting(self.config_entry, util, "markup")
             return (self._spot_at(when) + markup + tariff) * MOMS
         return setting(self.config_entry, util, "price")
@@ -185,6 +246,7 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
         now = dt_util.now()
         if _source_stat(sources, "grid"):
             await self._update_spot(now)
+            await self._update_grid_tariffs(now.date())
             state = self.hass.states.get(TARIFF_ENTITY)
             hourly = state.attributes.get("hourly") if state else None
             if isinstance(hourly, list) and len(hourly) == 24:

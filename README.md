@@ -26,8 +26,12 @@ Vælg "Økonomi" når du tilføjer integrationen. Den læser de målere, Energi-
 - Statistikkerne `hofor:cost_el`, `hofor:cost_vand` og `hofor:cost_varme` (kr), som kan vælges som
   omkostning i Energi-dashboardet.
 - Indstillinger (talfelter på enheden): pris pr. m³, elselskabets tillæg pr. kWh, faste udgifter pr. år, aconto pr. år og antal rater.
-- El følger timeprisen: spotpris (DK2) fra Energi Data Service + nettariffer fra `sensor.eloverblik_tariff_sum`
-  (dagens timeprofil) + tillæg, plus 25 % moms. Uden aconto regnes el som betalt måned for måned.
+- El følger timeprisen: spotpris (DK2) fra Energi Data Service + den nettarif, der gjaldt i den time
+  (Radius "Nettarif C" fra Datahubs prisliste) + resten af tarifsummen fra `sensor.eloverblik_tariff_sum`
+  (Energinet og elafgift) + tillæg, plus 25 % moms. Uden aconto regnes el som betalt måned for måned.
   Varme bruger Albertslund Forsynings MWh-takst pr. måned for 2026 og kW-takst × effekt + målertakst.
+
+Fjernvarmen læses igen fra 1. januar ved hver opdatering, så dage portalen retter senere kommer med.
+Portalens egne månedstal vises på sensoren som `portal_måneder` / `portal_i_år`.
 
 Prognosen for resten af året bruger gennemsnittet af de seneste 28 dage med data.

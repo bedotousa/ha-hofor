@@ -130,7 +130,13 @@ class HeatLatestDaySensor(CoordinatorEntity[EnergyKeyCoordinator], SensorEntity)
     @property
     def extra_state_attributes(self):
         info = (self.coordinator.data or {}).get(self._key, {})
-        return {"dato": info.get("latest_day"), "statistik_id": info.get("statistic_id")}
+        months = info.get("months") or {}
+        return {
+            "dato": info.get("latest_day"),
+            "statistik_id": info.get("statistic_id"),
+            "portal_måneder": months,
+            "portal_i_år": round(sum(months.values()), 3) if months else None,
+        }
 
 
 class UsedThisYearSensor(CoordinatorEntity[EconomyCoordinator], SensorEntity):
