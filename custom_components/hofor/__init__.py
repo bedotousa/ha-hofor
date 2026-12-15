@@ -10,7 +10,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 
 from .api import HoforClient, HoforConnectionError
 from .const import (
@@ -42,6 +42,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await economy.async_config_entry_first_refresh()
         entry.runtime_data = economy
         await hass.config_entries.async_forward_entry_setups(entry, ECONOMY_PLATFORMS)
+
+        async def _after_start(_now) -> None:
+            # the water entry may read HOFOR's bills after this entry's first run
+            await economy.async_request_refresh()
+
+        entry.async_on_unload(async_call_later(hass, 180, _after_start))
         return True
     if entry.data.get(CONF_KIND) == KIND_ENERGYKEY:
         client = EnergyKeyClient(
