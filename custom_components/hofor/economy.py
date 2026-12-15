@@ -26,6 +26,8 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -116,6 +118,9 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
         )
         self._written: dict[str, tuple] = {}
         self._spot: dict[datetime, float] = {}  # UTC hour -> kr/kWh excl. moms
+        self._spot_store: Store = Store(hass, 1, f"{DOMAIN}_spot_prices")
+        self._spot_loaded = False
+        self._retry_unsub = None
         # last known Eloverblik tariff profile, kept in the entry so a restart (when the
         # Eloverblik sensor is not ready yet) never prices electricity without tariffs
         self._tariffs: list[float] = list(entry.data.get("el_tariffs") or [])
@@ -176,7 +181,15 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
         return grid_then + max(0.0, today_sum - grid_now)
 
     async def _update_spot(self, now: datetime) -> None:
-        """Hourly day-ahead prices from Energi Data Service (public, no key)."""
+        """Hourly day-ahead prices from Energi Data Service (public, no key), kept on disk."""
+        if not self._spot_loaded:
+            self._spot_loaded = True
+            stored = await self._spot_store.async_load() or {}
+            for key, price in stored.items():
+                self._spot[datetime.fromisoformat(key)] = float(price)
+        newest = max(self._spot) if self._spot else None
+        if newest and newest > now + timedelta(hours=10):
+            return  # already have tomorrow's prices
         if self._spot:
             first = (max(self._spot) - timedelta(days=2)).date()
         else:
@@ -204,6 +217,31 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
             sums.setdefault(t.replace(minute=0, second=0), []).append(price)
         for hour, vals in sums.items():
             self._spot[hour] = sum(vals) / len(vals) / 1000  # kr/MWh -> kr/kWh
+        if sums:
+            self._spot_store.async_delay_save(
+                lambda: {k.isoformat(): v for k, v in self._spot.items()}, 10
+            )
+
+    def _missing_spot(self, rows) -> int:
+        """Hours with consumption but no spot price (newest day excepted)."""
+        if not rows:
+            return 0
+        cutoff = max(s for s, _ in rows) - timedelta(days=1)
+        return sum(
+            1 for s, c in rows
+            if c and s < cutoff
+            and dt_util.as_utc(s).replace(minute=0, second=0, microsecond=0) not in self._spot
+        )
+
+    def _retry_soon(self) -> None:
+        if self._retry_unsub:
+            return
+
+        async def _again(_now) -> None:
+            self._retry_unsub = None
+            await self.async_request_refresh()
+
+        self._retry_unsub = async_call_later(self.hass, 900, _again)
 
     def _spot_at(self, when: datetime) -> float:
         hour = dt_util.as_utc(when).replace(minute=0, second=0, microsecond=0)
@@ -274,6 +312,13 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
             rows = await self._hourly_changes(
                 stat_id, dt_util.start_of_local_day(COST_FROM), now, util.unit_conv
             )
+            if util.key == "el" and (missing := self._missing_spot(rows)):
+                # never price electricity without the spot price: keep the last result
+                _LOGGER.warning("El: %s hours have no spot price yet, trying again in 15 min", missing)
+                self._retry_soon()
+                self._written.pop(util.key, None)
+                result[util.key] = (self.data or {}).get(util.key)
+                continue
 
             # cost statistic for the Energy dashboard
             stats: list[StatisticData] = []
@@ -283,7 +328,11 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
                 total += cost
                 stats.append(StatisticData(start=start, state=cost, sum=total))
             # rewrite the whole year only when prices changed, else the last weeks
-            signature = tuple(sorted(self.config_entry.options.items()))
+            signature = (
+                tuple(sorted(self.config_entry.options.items())),
+                tuple(self._tariffs),
+                len(self._grid_periods),
+            )
             if self._written.get(util.key) == signature:
                 recent = now - timedelta(days=45)
                 stats = [st for st in stats if st["start"] >= recent]
