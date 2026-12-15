@@ -24,7 +24,8 @@
         "title": "Choose utility",
         "menu_options": {
           "hofor": "HOFOR (water, customer + BS number)",
-          "energykey": "District heating via EnergyKey (e.g. Albertslund Forsyning)"
+          "energykey": "District heating via EnergyKey (e.g. Albertslund Forsyning)",
+          "economy": "Economy (yearly costs and aconto)"
         }
       },
       "energykey": {
@@ -42,6 +43,10 @@
         "data": {
           "ek_meter_number": "Meter number"
         }
+      },
+      "economy": {
+        "title": "Economy",
+        "description": "Builds a yearly cost overview for electricity, water and heat from the meters in the Energy dashboard. Set prices and aconto afterwards on the Økonomi device."
       }
     },
     "error": {

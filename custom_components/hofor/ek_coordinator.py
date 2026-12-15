@@ -6,7 +6,6 @@ import logging
 import re
 from datetime import date, datetime, timedelta
 
-from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import (
     StatisticData,
     StatisticMeanType,
@@ -14,7 +13,6 @@ from homeassistant.components.recorder.models import (
 )
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
-    get_last_statistics,
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy, UnitOfVolume
@@ -148,24 +146,17 @@ class EnergyKeyCoordinator(DataUpdateCoordinator[dict]):
         key = re.sub(r"[^a-z0-9_]", "_", f"{item.get('itemType') or 'heat'}_{item_id}".lower())
         stat_id = f"{DOMAIN}:ek_{key}"
 
-        last = await get_instance(self.hass).async_add_executor_job(
-            get_last_statistics, self.hass, 1, stat_id, True, {"sum", "state"}
-        )
         today = dt_util.now().date()
-        if last.get(stat_id):
-            row = last[stat_id][0]
-            last_day = dt_util.as_local(dt_util.utc_from_timestamp(row["start"])).date()
-            total = row["sum"] or 0.0
-            # re-read the last week so the sensor has a value after a restart
-            first = max(BACKFILL_FROM, last_day - timedelta(days=7))
-        else:
-            last_day, total, first = None, 0.0, BACKFILL_FROM
+        # read everything from BACKFILL_FROM each time and rewrite the statistic, so a day
+        # the portal fills in or corrects later is picked up too (about 12 small requests)
+        last_day, total, first = None, 0.0, BACKFILL_FROM
 
         req = [{"seriesId": serie.get("id"), "prescaleUnitId": unit.get("id"), "zoomLevelId": zoom}]
         days: dict[date, float] = {}
         for m_start, m_next in _month_starts(first, today):
             start = dt_util.start_of_local_day(m_start)
-            end = dt_util.start_of_local_day(m_next) - timedelta(milliseconds=1)
+            # the portal leaves out a day that ends after `end`, so ask up to the next month
+            end = dt_util.start_of_local_day(m_next)
             data = await self.client.series_data(item_id, category, start, end, req)
             block = data[0] if isinstance(data, list) and data else data
             points = (block or {}).get("datapoints") or []
@@ -179,7 +170,7 @@ class EnergyKeyCoordinator(DataUpdateCoordinator[dict]):
                 if not t:
                     continue
                 day = dt_util.as_local(t).date() if t.tzinfo else t.date()
-                if day < first or day > today:
+                if day < first or day > today or day >= m_next:
                     continue
                 days[day] = float(p["value"])
         self._described = True
@@ -207,6 +198,14 @@ class EnergyKeyCoordinator(DataUpdateCoordinator[dict]):
             )
             _LOGGER.info("EnergyKey: added %s days to %s", len(stats), stat_id)
 
+        months = await self._months(item_id, category, serie, unit, today)
+        if months:
+            daily_year = sum(v for d, v in days.items() if d.year == today.year)
+            _LOGGER.info(
+                "EnergyKey %s: portal months %s (sum %.3f), daily values this run %.3f",
+                key, months, sum(months.values()), daily_year,
+            )
+
         prev = (self.data or {}).get(key, {})
         newest = max(days) if days else None
         return {
@@ -217,4 +216,32 @@ class EnergyKeyCoordinator(DataUpdateCoordinator[dict]):
             "latest_day": newest.isoformat() if newest else prev.get("latest_day"),
             "latest_value": days[newest] if newest else prev.get("latest_value"),
             "total": total,
+            "months": months or prev.get("months"),
         }
+
+    async def _months(self, item_id, category, serie, unit, today: date) -> dict[str, float]:
+        """The portal's own month totals for this year (what its year view shows)."""
+        zooms = [z.get("id") for z in serie.get("zoomLevels") or []]
+        if "year_by_months" not in zooms:
+            return {}
+        req = [{"seriesId": serie.get("id"), "prescaleUnitId": unit.get("id"),
+                "zoomLevelId": "year_by_months"}]
+        start = dt_util.start_of_local_day(date(today.year, 1, 1))
+        end = dt_util.start_of_local_day(date(today.year + 1, 1, 1))
+        try:
+            data = await self.client.series_data(item_id, category, start, end, req)
+        except EnergyKeyConnectionError as err:
+            _LOGGER.debug("EnergyKey months: %s", err)
+            return {}
+        block = data[0] if isinstance(data, list) and data else data
+        months: dict[str, float] = {}
+        for p in (block or {}).get("datapoints") or []:
+            t = parse_time(p.get("start"))
+            if not t or p.get("value") is None:
+                continue
+            local = dt_util.as_local(t) if t.tzinfo else t
+            # a month that starts at local midnight can come back as the evening before in UTC
+            local = local + timedelta(hours=12)
+            if local.year == today.year:
+                months[local.strftime("%Y-%m")] = float(p["value"])
+        return months

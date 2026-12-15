@@ -115,6 +115,118 @@ _AJAX_HINT = re.compile(
 )
 
 
+_DOC_ROW = re.compile(r"<tr class='DocRow'(.*?)</tr>", re.S)
+
+
+def _cell(row: str, cls: str) -> str:
+    m = re.search(r'class=["\']' + cls + r'["\']>(.*?)</td>', row, re.S)
+    return " ".join(re.sub(r"<[^>]+>", " ", m.group(1)).split()) if m else ""
+
+
+def parse_documents(html: str) -> list[dict]:
+    """Rows of the bill list (Regninger)."""
+    docs = []
+    for m in _DOC_ROW.finditer(html):
+        row = m.group(1)
+        attr = dict(re.findall(r"data-(arcdocid|archivid|bdsdocid|doctype)='([^']*)'", row))
+        docs.append(
+            {
+                "number": _cell(row, "DocNumber"),
+                "due": _cell(row, "DueDate"),
+                "kind": _cell(row, "DocType"),
+                "amount": _cell(row, "Amount"),
+                "status": _cell(row, "DocStatus"),
+                "paid": _cell(row, "PayDate"),
+                **{k: attr.get(k, "") for k in ("arcdocid", "archivid", "bdsdocid", "doctype")},
+            }
+        )
+    return docs
+
+
+def _pdf_string(raw: bytes) -> str:
+    out = bytearray()
+    i = 0
+    while i < len(raw):
+        c = raw[i]
+        if c == 0x5C and i + 1 < len(raw):
+            n = raw[i + 1]
+            if 0x30 <= n <= 0x37:
+                j = i + 1
+                oct_ = b""
+                while j < len(raw) and len(oct_) < 3 and 0x30 <= raw[j] <= 0x37:
+                    oct_ += bytes([raw[j]])
+                    j += 1
+                out.append(int(oct_, 8) & 0xFF)
+                i = j
+                continue
+            out.append({0x6E: 10, 0x72: 13, 0x74: 9}.get(n, n))
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return out.decode("cp1252", "replace")
+
+
+def pdf_text(pdf: bytes) -> str:
+    """Rough text of a simple PDF (enough to read amounts on a bill)."""
+    import zlib
+
+    parts: list[str] = []
+    import base64
+
+    for m in re.finditer(rb"stream\r?\n(.*?)\s*endstream", pdf, re.S):
+        data = m.group(1)
+        if data.endswith(b"~>"):
+            try:
+                data = base64.a85decode(data[:-2])
+            except ValueError:
+                pass
+        try:
+            data = zlib.decompress(data)
+        except zlib.error:
+            pass
+        if b"Tj" not in data and b"TJ" not in data:
+            continue
+        line: list[str] = []
+        for t in re.finditer(rb"\[(.*?)\]\s*TJ|\((.*?)(?<!\\)\)\s*Tj|<([0-9A-Fa-f]+)>\s*Tj|(T\*|Td|TD|Tm|ET)", data, re.S):
+            if t.group(4):
+                if line:
+                    parts.append("".join(line))
+                    line = []
+            elif t.group(3):
+                try:
+                    line.append(bytes.fromhex(t.group(3).decode()).decode("cp1252", "replace"))
+                except ValueError:
+                    pass
+            elif t.group(2) is not None:
+                line.append(_pdf_string(t.group(2)))
+            else:
+                line.append("".join(_pdf_string(x) for x in re.findall(rb"\((.*?)(?<!\\)\)", t.group(1), re.S)))
+        if line:
+            parts.append("".join(line))
+    return " | ".join(p.strip() for p in parts if p.strip())
+
+
+_ACONTO_LINE = re.compile(
+    r"Aconto for (\w+) i perioden (\d\d\.\d\d\.\d{4}) - (\d\d\.\d\d\.\d{4}) (-?[\d.]+,\d\d) kr\."
+)
+
+
+def _money(text: str) -> float | None:
+    text = (text or "").replace(".", "").replace(",", ".").strip()
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _dmy(text: str):
+    from datetime import date
+
+    d, m, y = (int(x) for x in text.split("."))
+    return date(y, m, d)
+
+
 class HoforClient:
     """Logs in with customer number and BS number and reads pages."""
 
@@ -245,6 +357,66 @@ class HoforClient:
         if status in (301, 302, 303) and "LogOn" in location:
             return False
         return status < 400
+
+    async def get_document(self, doc: dict) -> bytes:
+        """The PDF of one bill."""
+        url = (
+            f"{BASE_URL}/Document/GetDocument?arcdocid={doc['arcdocid']}"
+            f"&archivid={doc['archivid']}&bdsdocid={doc['bdsdocid']}&doctype={doc['doctype']}"
+        )
+        try:
+            async with self._session.get(url, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+                return await resp.read()
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise HoforConnectionError(str(err)) from err
+
+    async def bills(self, year: int) -> dict:
+        """Bills of a year from the bill list and their PDFs.
+
+        paid: sum of bills paid in the year; aconto: aconto that covers
+        periods starting in the year; fixed_year: subscription per year incl. moms.
+        """
+        final, html = await self._get("/Document")
+        if "/Account/" in final:
+            raise HoforAuthError("session ended")
+        docs = parse_documents(html)
+        paid = 0.0
+        aconto: dict[tuple[str, str], float] = {}
+        fixed_year = None
+        listed = []
+        for doc in docs:
+            amount = _money(doc["amount"])
+            if amount is not None and doc["paid"].endswith(str(year)):
+                paid += amount
+            if not doc["due"].endswith(str(year)):
+                continue
+            listed.append(
+                {"forfald": doc["due"], "type": doc["kind"], "beløb": amount, "betalt": doc["paid"]}
+            )
+            if not doc["arcdocid"]:
+                continue
+            text = re.sub(r"\s*\|\s*", " ", pdf_text(await self.get_document(doc)))
+            for m in _ACONTO_LINE.finditer(text):
+                start = m.group(2)
+                if start.endswith(str(year)):
+                    aconto[(m.group(1), start)] = _money(m.group(4)) or 0.0
+            subs = [_money(x) for x in re.findall(r"Abonnement (-?[\d.]+,\d\d)", text)]
+            period = _ACONTO_LINE.search(text)
+            # the subscription is read from a pure aconto bill (one half-year line);
+            # annual bills also list last year's actual subscription
+            is_aconto = "aconto" in doc["kind"].lower()
+            if subs and period and is_aconto and fixed_year is None:
+                days = (_dmy(period.group(3)) - _dmy(period.group(2))).days + 1
+                if days > 0:
+                    fixed_year = round(subs[-1] * 365 / days * 1.25, 2)
+        return {
+            "year": year,
+            "paid": round(paid, 2),
+            "aconto": round(sum(aconto.values()), 2),
+            "aconto_parts": {f"{k[0]} fra {k[1]}": v for k, v in aconto.items()},
+            "fixed_year": fixed_year,
+            "documents": listed,
+        }
 
     async def sso_forbrug(self) -> tuple[str, str]:
         """Sign on to hofor-forbrug.dk through Tastselv Service. Returns (url, html)."""

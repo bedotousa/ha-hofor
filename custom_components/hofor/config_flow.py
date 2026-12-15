@@ -19,6 +19,7 @@ from .const import (
     CONF_EK_URL,
     CONF_KIND,
     DOMAIN,
+    KIND_ECONOMY,
     KIND_ENERGYKEY,
 )
 from .ek_api import (
@@ -70,7 +71,18 @@ class HoforConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="user", menu_options=["hofor", "energykey"])
+        return self.async_show_menu(step_id="user", menu_options=["hofor", "energykey", "economy"])
+
+    async def async_step_economy(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        await self.async_set_unique_id("economy")
+        self._abort_if_unique_id_configured()
+        if user_input is not None:
+            return self.async_create_entry(
+                title="Økonomi", data={CONF_KIND: KIND_ECONOMY}
+            )
+        return self.async_show_form(step_id="economy", data_schema=vol.Schema({}))
 
     async def _ek_check(self, data: dict[str, str]) -> dict[str, str]:
         client = EnergyKeyClient(

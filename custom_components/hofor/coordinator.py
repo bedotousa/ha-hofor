@@ -49,11 +49,23 @@ class HoforCoordinator(DataUpdateCoordinator[dict]):
             update_interval=timedelta(hours=4),
         )
         self.client = client
+        self.billing: dict | None = None
+        self._billing_day: date | None = None
 
     async def _async_update_data(self) -> dict:
         try:
             if not await self.client.is_logged_in():
                 raise ConfigEntryAuthFailed("HOFOR session ended")
+            today = dt_util.now().date()
+            if self._billing_day != today:
+                try:
+                    self.billing = await self.client.bills(today.year)
+                    self._billing_day = today
+                    _LOGGER.info("HOFOR bills %s: %s", today.year, self.billing)
+                except (HoforAuthError, HoforConnectionError):
+                    raise
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.warning("HOFOR bills could not be read: %s", err)
             key, contracts = await self.client.forbrug_contracts()
             result: dict = {}
             for contract in contracts:
