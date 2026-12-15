@@ -56,6 +56,9 @@ HEAT_METER_FEE = {2026: 328.93}  # kr per meter per year
 # Tilslutningsanlæg (the building's connection), from the 2025 statement and 2026 aconto
 HEAT_CONNECTION_FEE = {2025: 2123.03, 2026: 2377.32}  # "bidrag", kr per year
 HEAT_SERVICE_PER_MWH = {2025: 59.87, 2026: 61.29}  # "service", kr per MWh
+# Billed on the same Albertslund bill and aconto as heat (not energy, but part of
+# what is paid): renovation and street lighting, kr per year incl. moms (2026 aconto)
+ALBERTSLUND_OTHER = {2026: {"renovation": 192.50 * 12, "vejbelysning": 23.96 * 12}}
 
 
 def _for_year(table: dict, year: int):
@@ -291,6 +294,7 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
                 kw * _for_year(HEAT_KW_PRICE, year)
                 + _for_year(HEAT_METER_FEE, year)
                 + _for_year(HEAT_CONNECTION_FEE, year)
+                + sum(_for_year(ALBERTSLUND_OTHER, year).values())
             )
         return setting(self.config_entry, util, "fixed")
 
@@ -455,6 +459,10 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
                 "cost": variable + fixed_so_far,
                 "variable": variable,
                 "fixed_year": fixed_year,
+                "other": (
+                    {k: round(v, 2) for k, v in _for_year(ALBERTSLUND_OTHER, today.year).items()}
+                    if util.key == "varme" else None
+                ),
                 "expected": expected,
                 "aconto_year": aconto_year,
                 "paid": paid,
