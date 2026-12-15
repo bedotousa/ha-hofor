@@ -1,6 +1,6 @@
 {
   "domain": "hofor",
-  "name": "HOFOR Tastselv Service",
+  "name": "HOFOR og fjernvarme (EnergyKey)",
   "codeowners": [],
   "config_flow": true,
   "documentation": "https://github.com/bedotousa/ha-hofor",
@@ -8,7 +8,7 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/bedotousa/ha-hofor/issues",
   "requirements": [],
-  "version": "1.0.1",
+  "version": "1.1.0",
   "dependencies": [
     "recorder"
   ]

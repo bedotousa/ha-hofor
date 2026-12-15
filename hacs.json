@@ -1,5 +1,5 @@
 {
-  "name": "HOFOR Tastselv Service",
+  "name": "HOFOR og fjernvarme (EnergyKey)",
   "homeassistant": "2025.1.0",
   "render_readme": true
 }

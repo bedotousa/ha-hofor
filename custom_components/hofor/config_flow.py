@@ -10,7 +10,23 @@ from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .api import HoforAuthError, HoforClient, HoforConnectionError, OtpChallenge
-from .const import CONF_BS_NUMBER, CONF_COOKIES, CONF_CUSTOMER_NUMBER, DOMAIN
+from .const import (
+    CONF_BS_NUMBER,
+    CONF_COOKIES,
+    CONF_CUSTOMER_NUMBER,
+    CONF_EK_CUSTOMER,
+    CONF_EK_METER,
+    CONF_EK_URL,
+    CONF_KIND,
+    DOMAIN,
+    KIND_ENERGYKEY,
+)
+from .ek_api import (
+    DEFAULT_EK_URL,
+    EnergyKeyAuthError,
+    EnergyKeyClient,
+    EnergyKeyConnectionError,
+)
 
 USER_SCHEMA = vol.Schema(
     {
@@ -19,6 +35,13 @@ USER_SCHEMA = vol.Schema(
     }
 )
 CODE_SCHEMA = vol.Schema({vol.Required("code"): str})
+EK_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_EK_CUSTOMER): str,
+        vol.Required(CONF_EK_METER): str,
+        vol.Required(CONF_EK_URL, default=DEFAULT_EK_URL): str,
+    }
+)
 
 
 class HoforConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -47,6 +70,60 @@ class HoforConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        return self.async_show_menu(step_id="user", menu_options=["hofor", "energykey"])
+
+    async def _ek_check(self, data: dict[str, str]) -> dict[str, str]:
+        client = EnergyKeyClient(
+            async_create_clientsession(self.hass),
+            data[CONF_EK_URL], data[CONF_EK_CUSTOMER], data[CONF_EK_METER],
+        )
+        try:
+            await client.login()
+        except EnergyKeyAuthError:
+            return {"base": "invalid_auth_ek"}
+        except EnergyKeyConnectionError:
+            return {"base": "cannot_connect"}
+        return {}
+
+    async def async_step_energykey(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            data = {
+                CONF_KIND: KIND_ENERGYKEY,
+                CONF_EK_CUSTOMER: user_input[CONF_EK_CUSTOMER].strip(),
+                CONF_EK_METER: user_input[CONF_EK_METER].strip(),
+                CONF_EK_URL: user_input[CONF_EK_URL].strip().rstrip("/"),
+            }
+            await self.async_set_unique_id(f"ek_{data[CONF_EK_CUSTOMER]}")
+            self._abort_if_unique_id_configured()
+            errors = await self._ek_check(data)
+            if not errors:
+                return self.async_create_entry(title="Fjernvarme (EnergyKey)", data=data)
+        return self.async_show_form(
+            step_id="energykey", data_schema=EK_SCHEMA, errors=errors
+        )
+
+    async def async_step_ek_reauth(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        entry = self._get_reauth_entry()
+        if user_input is not None:
+            data = {**entry.data, CONF_EK_METER: user_input[CONF_EK_METER].strip()}
+            errors = await self._ek_check(data)
+            if not errors:
+                return self.async_update_reload_and_abort(entry, data=data)
+        return self.async_show_form(
+            step_id="ek_reauth",
+            data_schema=vol.Schema({vol.Required(CONF_EK_METER): str}),
+            errors=errors,
+        )
+
+    async def async_step_hofor(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
             customer = user_input[CONF_CUSTOMER_NUMBER].strip()
@@ -62,7 +139,7 @@ class HoforConfigFlow(ConfigFlow, domain=DOMAIN):
                     return await self.async_step_code()
                 return await self._finish()
         return self.async_show_form(
-            step_id="user", data_schema=USER_SCHEMA, errors=errors
+            step_id="hofor", data_schema=USER_SCHEMA, errors=errors
         )
 
     async def async_step_code(
@@ -96,6 +173,8 @@ class HoforConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
     ) -> ConfigFlowResult:
+        if entry_data.get(CONF_KIND) == KIND_ENERGYKEY:
+            return await self.async_step_ek_reauth()
         self._data = {
             CONF_CUSTOMER_NUMBER: entry_data[CONF_CUSTOMER_NUMBER],
             CONF_BS_NUMBER: entry_data[CONF_BS_NUMBER],

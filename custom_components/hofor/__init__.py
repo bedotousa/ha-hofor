@@ -13,8 +13,19 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.event import async_track_time_interval
 
 from .api import HoforClient, HoforConnectionError
-from .const import CONF_BS_NUMBER, CONF_COOKIES, CONF_CUSTOMER_NUMBER
+from .const import (
+    CONF_BS_NUMBER,
+    CONF_COOKIES,
+    CONF_CUSTOMER_NUMBER,
+    CONF_EK_CUSTOMER,
+    CONF_EK_METER,
+    CONF_EK_URL,
+    CONF_KIND,
+    KIND_ENERGYKEY,
+)
 from .coordinator import HoforCoordinator
+from .ek_api import DEFAULT_EK_URL, EnergyKeyClient
+from .ek_coordinator import EnergyKeyCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 KEEPALIVE_INTERVAL = timedelta(minutes=5)
@@ -23,6 +34,19 @@ PLATFORMS = [Platform.SENSOR]
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up from a config entry."""
+    if entry.data.get(CONF_KIND) == KIND_ENERGYKEY:
+        client = EnergyKeyClient(
+            async_create_clientsession(hass),
+            entry.data.get(CONF_EK_URL, DEFAULT_EK_URL),
+            entry.data[CONF_EK_CUSTOMER],
+            entry.data[CONF_EK_METER],
+        )
+        ek = EnergyKeyCoordinator(hass, entry, client)
+        await ek.async_config_entry_first_refresh()
+        entry.runtime_data = ek
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        return True
+
     session = async_create_clientsession(hass)
     client = HoforClient(
         session, entry.data[CONF_CUSTOMER_NUMBER], entry.data[CONF_BS_NUMBER]

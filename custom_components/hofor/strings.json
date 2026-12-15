@@ -1,14 +1,6 @@
 {
   "config": {
     "step": {
-      "user": {
-        "title": "HOFOR Tastselv Service",
-        "description": "Log ind med kundenummer og BS-nummer (som på tastselvservice.dk).",
-        "data": {
-          "customer_number": "Kundenummer",
-          "bs_number": "BS-nummer"
-        }
-      },
       "code": {
         "title": "Engangskode fra HOFOR",
         "description": "HOFOR har sendt en engangskode på mail. Skriv den her.",
@@ -19,12 +11,44 @@
       "reauth_confirm": {
         "title": "Log ind hos HOFOR igen",
         "description": "Forbindelsen til HOFOR er udløbet. Klik Send, så sender HOFOR en ny engangskode på mail."
+      },
+      "hofor": {
+        "title": "HOFOR Tastselv Service",
+        "description": "Log ind med kundenummer og BS-nummer (som på tastselvservice.dk).",
+        "data": {
+          "customer_number": "Kundenummer",
+          "bs_number": "BS-nummer"
+        }
+      },
+      "user": {
+        "title": "Vælg forsyning",
+        "menu_options": {
+          "hofor": "HOFOR (vand, kundenummer + BS-nummer)",
+          "energykey": "Fjernvarme via EnergyKey (fx Albertslund Forsyning)"
+        }
+      },
+      "energykey": {
+        "title": "Fjernvarme (EnergyKey)",
+        "description": "Log ind som på forsyningens forbrugsside: kundenummer og målernummer.",
+        "data": {
+          "ek_customer_number": "Kundenummer",
+          "ek_meter_number": "Målernummer",
+          "url": "Adresse på forbrugssiden"
+        }
+      },
+      "ek_reauth": {
+        "title": "Log ind igen",
+        "description": "Login blev afvist. Skriv målernummeret igen.",
+        "data": {
+          "ek_meter_number": "Målernummer"
+        }
       }
     },
     "error": {
       "invalid_auth": "Login fejlede. Tjek kundenummer og BS-nummer.",
       "cannot_connect": "Kunne ikke forbinde til HOFOR.",
-      "invalid_code": "Koden blev ikke godkendt. Prøv igen."
+      "invalid_code": "Koden blev ikke godkendt. Prøv igen.",
+      "invalid_auth_ek": "Login fejlede. Tjek kundenummer og målernummer."
     },
     "abort": {
       "already_configured": "Denne konto er allerede sat op.",

@@ -8,3 +8,10 @@ Unofficial integration that reads daily water consumption from HOFOR (hofor-forb
 - Sensor: newest day's consumption.
 
 District heating is not in HOFOR's portal unless HOFOR is your heat supplier.
+
+## Fjernvarme via EnergyKey (fra 1.1.0)
+
+Samme integration kan også hente fjernvarme fra forsyninger, der bruger EnergyKey Webtools
+(fx Albertslund Forsyning, `albertslundforsyning.wt.energykey.dk`). Vælg "Fjernvarme via EnergyKey"
+når du tilføjer integrationen, og log ind med kundenummer og målernummer. Daglige værdier fra
+1. januar 2026 lægges i statistikken `hofor:ek_...`, som kan vælges i Energi-dashboardet.

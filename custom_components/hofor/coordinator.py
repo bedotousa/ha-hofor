@@ -74,7 +74,8 @@ class HoforCoordinator(DataUpdateCoordinator[dict]):
             row = last[stat_id][0]
             last_start = dt_util.as_local(dt_util.utc_from_timestamp(row["start"])).date()
             total = row["sum"] or 0.0
-            start = last_start + timedelta(days=1)
+            # re-read the last week so the sensor has a value after a restart
+            start = max(BACKFILL_FROM, last_start - timedelta(days=7))
         else:
             last_start = None
             total = 0.0
@@ -118,11 +119,12 @@ class HoforCoordinator(DataUpdateCoordinator[dict]):
             _LOGGER.info("HOFOR: added %s days to %s", len(stats), stat_id)
 
         latest = rows[-1] if rows else None
+        prev = (self.data or {}).get(str(contract["meter"]), {})
         return {
             "contract": contract,
             "statistic_id": stat_id,
-            "latest_day": latest[0].isoformat() if latest else None,
-            "latest_value": latest[1] if latest else None,
+            "latest_day": latest[0].isoformat() if latest else prev.get("latest_day"),
+            "latest_value": latest[1] if latest else prev.get("latest_value"),
             "unit": unit,
             "total": total,
         }
