@@ -402,7 +402,10 @@ class HoforClient:
                     aconto[(m.group(1), start)] = _money(m.group(4)) or 0.0
             subs = [_money(x) for x in re.findall(r"Abonnement (-?[\d.]+,\d\d)", text)]
             period = _ACONTO_LINE.search(text)
-            if subs and period:
+            # the subscription is read from a pure aconto bill (one half-year line);
+            # annual bills also list last year's actual subscription
+            is_aconto = "aconto" in doc["kind"].lower()
+            if subs and period and is_aconto and fixed_year is None:
                 days = (_dmy(period.group(3)) - _dmy(period.group(2))).days + 1
                 if days > 0:
                     fixed_year = round(subs[-1] * 365 / days * 1.25, 2)
