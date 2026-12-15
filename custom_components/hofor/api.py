@@ -329,12 +329,27 @@ class HoforClient:
                 t.rows[:40],
                 t.text[:40],
             )
+            if "/Document" in final:
+                js = "\n".join(p.inline_js)
+                _LOGGER.warning(
+                    "HOFOR billing doc-links data=%s js_urls=%s ajax=%s selects=%s pdf_hrefs=%s",
+                    sorted(p.data_attrs)[:30],
+                    sorted(set(_URL_IN_JS.findall(js)))[:40],
+                    sorted(set(_AJAX_HINT.findall(js)))[:20],
+                    p.selects,
+                    [h for h, _ in p.links if "pdf" in h.lower() or "Document/" in h][:20],
+                )
+                for m in sorted(set(re.findall(r'(?:href|onclick|data-[a-z-]+)="([^"]*(?:Pdf|PDF|pdf|Show|Get)[^"]*)"', html)))[:20]:
+                    _LOGGER.warning("HOFOR billing doc-attr %s", m[:200])
+                csv_url, csv = await self._get("/Document/GetDocumentsCsv")
+                _LOGGER.warning("HOFOR billing csv %s %s", urlparse(csv_url).path, csv[:3000])
             for h, txt in links:
                 base = h.split("#")[0]
                 if base and base not in seen and (
                     _BILLING_WORDS.search(h) or _BILLING_WORDS.search(txt)
                 ):
-                    queue.append(base)
+                    if "GetDocumentsCsv" not in base:
+                        queue.append(base)
 
     async def sso_forbrug(self) -> tuple[str, str]:
         """Sign on to hofor-forbrug.dk through Tastselv Service. Returns (url, html)."""
