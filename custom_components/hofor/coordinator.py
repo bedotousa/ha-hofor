@@ -52,6 +52,13 @@ class HoforCoordinator(DataUpdateCoordinator[dict]):
         self.billing: dict | None = None
         self._billing_day: date | None = None
 
+    def _refresh_economy(self) -> None:
+        """Let the economy entry pick up freshly read bills at once."""
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            other = getattr(entry, "runtime_data", None)
+            if other is not self and hasattr(other, "_hofor_bills"):
+                self.hass.async_create_task(other.async_request_refresh())
+
     async def _async_update_data(self) -> dict:
         try:
             if not await self.client.is_logged_in():
@@ -62,6 +69,7 @@ class HoforCoordinator(DataUpdateCoordinator[dict]):
                     self.billing = await self.client.bills(today.year)
                     self._billing_day = today
                     _LOGGER.info("HOFOR bills %s: %s", today.year, self.billing)
+                    self._refresh_economy()
                 except (HoforAuthError, HoforConnectionError):
                     raise
                 except Exception as err:  # noqa: BLE001
