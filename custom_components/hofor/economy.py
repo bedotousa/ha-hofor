@@ -26,7 +26,7 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
@@ -116,7 +116,9 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
         )
         self._written: dict[str, tuple] = {}
         self._spot: dict[datetime, float] = {}  # UTC hour -> kr/kWh excl. moms
-        self._tariffs: list[float] = []
+        # last known Eloverblik tariff profile, kept in the entry so a restart (when the
+        # Eloverblik sensor is not ready yet) never prices electricity without tariffs
+        self._tariffs: list[float] = list(entry.data.get("el_tariffs") or [])
         self._grid_periods: list[tuple[datetime, datetime | None, list[float]]] = []
         self._grid_fetched: date | None = None
 
@@ -250,7 +252,14 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
             state = self.hass.states.get(TARIFF_ENTITY)
             hourly = state.attributes.get("hourly") if state else None
             if isinstance(hourly, list) and len(hourly) == 24:
-                self._tariffs = [float(x) for x in hourly]
+                tariffs = [float(x) for x in hourly]
+                if tariffs != self._tariffs:
+                    self._tariffs = tariffs
+                    self.hass.config_entries.async_update_entry(
+                        self.config_entry, data={**self.config_entry.data, "el_tariffs": tariffs}
+                    )
+            if len(self._tariffs) != 24:
+                raise UpdateFailed("venter på nettariffer fra Eloverblik")
         today = now.date()
         year_start = dt_util.start_of_local_day(date(today.year, 1, 1))
         days_in_year = (date(today.year + 1, 1, 1) - date(today.year, 1, 1)).days
