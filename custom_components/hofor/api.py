@@ -341,8 +341,13 @@ class HoforClient:
                 )
                 for m in sorted(set(re.findall(r'(?:href|onclick|data-[a-z-]+)="([^"]*(?:Pdf|PDF|pdf|Show|Get)[^"]*)"', html)))[:20]:
                     _LOGGER.warning("HOFOR billing doc-attr %s", m[:200])
-                csv_url, csv = await self._get("/Document/GetDocumentsCsv")
-                _LOGGER.warning("HOFOR billing csv %s %s", urlparse(csv_url).path, csv[:3000])
+                for m in re.finditer(r"GetDocument[^s]", html):
+                    _LOGGER.warning(
+                        "HOFOR billing getdoc %s", html[max(0, m.start() - 700) : m.start() + 500]
+                    )
+                i = html.find("3901156746")
+                if i > 0:
+                    _LOGGER.warning("HOFOR billing row %s", html[i - 200 : i + 1800])
             for h, txt in links:
                 base = h.split("#")[0]
                 if base and base not in seen and (
