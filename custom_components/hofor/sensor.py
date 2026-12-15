@@ -223,6 +223,8 @@ class MoneySensor(CoordinatorEntity[EconomyCoordinator], SensorEntity):
         if self._key != "total":
             attrs["data_til"] = info.get("last_day")
             attrs["faste_udgifter_pr_år"] = round(info.get("fixed_year") or 0, 2)
+            if info.get("other"):
+                attrs["heraf_ikke_energi_pr_år"] = info["other"]
             attrs["forbrugsafhængig_udgift_i_år"] = round(info.get("variable") or 0, 2)
             if self._value == "cost":
                 attrs["måneder"] = info.get("months")
