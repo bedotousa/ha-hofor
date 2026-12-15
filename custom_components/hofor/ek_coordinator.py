@@ -28,7 +28,7 @@ from .ek_api import EnergyKeyAuthError, EnergyKeyClient, EnergyKeyConnectionErro
 
 _LOGGER = logging.getLogger(__name__)
 BACKFILL_FROM = date(2026, 1, 1)
-SKIP_TYPES = ("temp", "forward", "return", "cooling", "expected", "budget")
+SKIP_TYPES = ("temp", "forward", "return", "cooling", "expected", "budget", "corrected", "secondary")
 
 ENERGY_UNITS = {
     "kwh": UnitOfEnergy.KILO_WATT_HOUR,
@@ -40,6 +40,17 @@ VOLUME_UNITS = {"m3": UnitOfVolume.CUBIC_METERS, "m³": UnitOfVolume.CUBIC_METER
 
 def _unit_of(unit: dict) -> tuple[str | None, str | None]:
     """(HA unit, unit class) for a prescale unit, judged by its id/name."""
+    uid = str(unit.get("id", "")).lower()
+    # Webtools ids look like "mega@energy_watt", "kilo@energy_watt", "none@cubic_meter"
+    if "@" in uid:
+        prefix, quantity = uid.split("@", 1)
+        if quantity == "energy_watt":
+            if prefix == "kilo":
+                return UnitOfEnergy.KILO_WATT_HOUR, "energy"
+            if prefix == "mega":
+                return UnitOfEnergy.MEGA_WATT_HOUR, "energy"
+        if quantity == "cubic_meter" and prefix == "none":
+            return UnitOfVolume.CUBIC_METERS, "volume"
     text = " ".join(str(unit.get(k, "")) for k in ("id", "name", "unit", "label")).lower()
     for key, ha in ENERGY_UNITS.items():
         if key in text:
@@ -72,7 +83,7 @@ def pick_series(series: list[dict]) -> tuple[dict, dict, str, str, str] | None:
             rank = (
                 0 if uclass == "energy" else 1,
                 0 if ha_unit == UnitOfEnergy.KILO_WATT_HOUR else 1,
-                0 if "energy" in stype or "consumption" in stype else 1,
+                0 if stype == "usageconsumption" else 1,
             )
             if best is None or rank < best[0]:
                 best = (rank, (serie, unit, zoom, ha_unit, uclass))
