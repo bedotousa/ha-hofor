@@ -320,9 +320,14 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
             rows = await self._hourly_changes(
                 stat_id, dt_util.start_of_local_day(COST_FROM), now, util.unit_conv
             )
-            if util.key == "el" and (missing := self._missing_spot(rows)):
-                # never price electricity without the spot price: keep the last result
-                _LOGGER.warning("El: %s hours have no spot price yet, trying again in 15 min", missing)
+            if util.key == "el" and (
+                (missing := self._missing_spot(rows)) or not self._grid_periods
+            ):
+                # never price electricity without spot prices and the tariff history
+                _LOGGER.warning(
+                    "El: %s hours without spot price, %s tariff periods; trying again in 15 min",
+                    missing, len(self._grid_periods),
+                )
                 self._retry_soon()
                 self._written.pop(util.key, None)
                 result[util.key] = (self.data or {}).get(util.key)
