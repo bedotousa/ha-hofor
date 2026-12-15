@@ -53,6 +53,9 @@ HEAT_MWH_PRICES: dict[int, list[float]] = {
 }
 HEAT_KW_PRICE = {2026: 2469.60, 2027: 2521.50}  # kr per kW per year
 HEAT_METER_FEE = {2026: 328.93}  # kr per meter per year
+# Tilslutningsanlæg (the building's connection), from the 2025 statement and 2026 aconto
+HEAT_CONNECTION_FEE = {2025: 2123.03, 2026: 2377.32}  # "bidrag", kr per year
+HEAT_SERVICE_PER_MWH = {2025: 59.87, 2026: 61.29}  # "service", kr per MWh
 
 
 def _for_year(table: dict, year: int):
@@ -259,7 +262,10 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
 
     def unit_price(self, util: Utility, when: datetime) -> float:
         if util.key == "varme":
-            return _for_year(HEAT_MWH_PRICES, when.year)[when.month - 1]
+            return (
+                _for_year(HEAT_MWH_PRICES, when.year)[when.month - 1]
+                + _for_year(HEAT_SERVICE_PER_MWH, when.year)
+            )
         if util.key == "el":
             tariff = self._tariff_at(when)
             markup = setting(self.config_entry, util, "markup")
@@ -281,7 +287,11 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
                 return bills["fixed_year"]
         if util.key == "varme":
             kw = setting(self.config_entry, util, "kw")
-            return kw * _for_year(HEAT_KW_PRICE, year) + _for_year(HEAT_METER_FEE, year)
+            return (
+                kw * _for_year(HEAT_KW_PRICE, year)
+                + _for_year(HEAT_METER_FEE, year)
+                + _for_year(HEAT_CONNECTION_FEE, year)
+            )
         return setting(self.config_entry, util, "fixed")
 
     async def _energy_sources(self) -> list[dict]:
