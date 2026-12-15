@@ -266,7 +266,19 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
             return (self._spot_at(when) + markup + tariff) * MOMS
         return setting(self.config_entry, util, "price")
 
+    def _hofor_bills(self) -> dict | None:
+        """Bills read from HOFOR Tastselv by the water entry, if any."""
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            bills = getattr(getattr(entry, "runtime_data", None), "billing", None)
+            if bills and bills.get("year") == dt_util.now().year:
+                return bills
+        return None
+
     def fixed_per_year(self, util: Utility, year: int) -> float:
+        if util.key == "vand":
+            bills = self._hofor_bills()
+            if bills and bills.get("fixed_year") is not None:
+                return bills["fixed_year"]
         if util.key == "varme":
             kw = setting(self.config_entry, util, "kw")
             return kw * _for_year(HEAT_KW_PRICE, year) + _for_year(HEAT_METER_FEE, year)
@@ -408,7 +420,14 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
             aconto_year = setting(self.config_entry, util, "aconto")
             rates = int(setting(self.config_entry, util, "rates"))
             expected = forecast_variable + fixed_year
-            if aconto_year:
+            bills = self._hofor_bills() if util.key == "vand" else None
+            if bills and bills.get("aconto"):
+                # from HOFOR's own bills: aconto for this year and what was paid this year
+                aconto_year = bills["aconto"]
+                paid = bills["paid"]
+                settlement = expected - aconto_year
+                billing = "aconto (HOFOR regninger)"
+            elif aconto_year:
                 paid = aconto_year / max(1, rates) * _rates_due(today, rates)
                 settlement = expected - aconto_year
                 billing = "aconto"
@@ -446,6 +465,7 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
                     for k, v in months.items()
                 },
                 "tariff_periods": len(self._grid_periods) if util.key == "el" else None,
+                "bills": bills,
             }
 
         parts = [v for v in result.values() if v]

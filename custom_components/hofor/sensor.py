@@ -228,4 +228,7 @@ class MoneySensor(CoordinatorEntity[EconomyCoordinator], SensorEntity):
                 attrs["måneder"] = info.get("months")
                 if info.get("tariff_periods") is not None:
                     attrs["nettarif_perioder"] = info["tariff_periods"]
+            if self._value == "paid" and info.get("bills"):
+                attrs["regninger_i_år"] = info["bills"].get("documents")
+                attrs["aconto_dele"] = info["bills"].get("aconto_parts")
         return attrs

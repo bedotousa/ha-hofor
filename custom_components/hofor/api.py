@@ -115,53 +115,6 @@ _AJAX_HINT = re.compile(
 )
 
 
-class _TableText(HTMLParser):
-    """Reads table rows and money-looking text lines of a page."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.rows: list[list[str]] = []
-        self._row: list[str] | None = None
-        self._cell: str | None = None
-        self._skip = 0
-        self.text: list[str] = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style"):
-            self._skip += 1
-        elif tag == "tr":
-            self._row = []
-        elif tag in ("td", "th") and self._row is not None:
-            self._cell = ""
-
-    def handle_endtag(self, tag):
-        if tag in ("script", "style"):
-            self._skip = max(0, self._skip - 1)
-        elif tag in ("td", "th") and self._row is not None and self._cell is not None:
-            self._row.append(" ".join(self._cell.split())[:60])
-            self._cell = None
-        elif tag == "tr" and self._row is not None:
-            if any(self._row):
-                self.rows.append(self._row)
-            self._row = None
-
-    def handle_data(self, data):
-        if self._skip:
-            return
-        if self._cell is not None:
-            self._cell += data
-        t = " ".join(data.split())
-        if t and re.search(r"\d", t) and re.search(r"kr|,\d\d|\d{2}[-.]\d{2}", t):
-            self.text.append(t[:80])
-
-
-_BILLING_WORDS = re.compile(
-    r"regning|faktura|invoice|betal|saldo|postering|konto|account|aconto|opg|bill",
-    re.IGNORECASE,
-)
-_NEVER = re.compile(r"log\s*off|loggingoff|logout|logon|logoff|signout", re.IGNORECASE)
-
-
 _DOC_ROW = re.compile(r"<tr class='DocRow'(.*?)</tr>", re.S)
 
 
@@ -252,6 +205,26 @@ def pdf_text(pdf: bytes) -> str:
         if line:
             parts.append("".join(line))
     return " | ".join(p.strip() for p in parts if p.strip())
+
+
+_ACONTO_LINE = re.compile(
+    r"Aconto for (\w+) i perioden (\d\d\.\d\d\.\d{4}) - (\d\d\.\d\d\.\d{4}) (-?[\d.]+,\d\d) kr\."
+)
+
+
+def _money(text: str) -> float | None:
+    text = (text or "").replace(".", "").replace(",", ".").strip()
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _dmy(text: str):
+    from datetime import date
+
+    d, m, y = (int(x) for x in text.split("."))
+    return date(y, m, d)
 
 
 class HoforClient:
@@ -397,70 +370,50 @@ class HoforClient:
         except (aiohttp.ClientError, TimeoutError) as err:
             raise HoforConnectionError(str(err)) from err
 
-    async def billing_discovery(self) -> None:
-        """Log where bills and payments live (one time, to build the reader)."""
-        seen: set[str] = set()
-        queue = ["/Profile"]
-        pages = 0
-        while queue and pages < 12:
-            path = queue.pop(0)
-            if path in seen or _NEVER.search(path):
+    async def bills(self, year: int) -> dict:
+        """Bills of a year from the bill list and their PDFs.
+
+        paid: sum of bills paid in the year; aconto: aconto that covers
+        periods starting in the year; fixed_year: subscription per year incl. moms.
+        """
+        final, html = await self._get("/Document")
+        if "/Account/" in final:
+            raise HoforAuthError("session ended")
+        docs = parse_documents(html)
+        paid = 0.0
+        aconto: dict[tuple[str, str], float] = {}
+        fixed_year = None
+        listed = []
+        for doc in docs:
+            amount = _money(doc["amount"])
+            if amount is not None and doc["paid"].endswith(str(year)):
+                paid += amount
+            if not doc["due"].endswith(str(year)):
                 continue
-            seen.add(path)
-            pages += 1
-            final, html = await self._get(path)
-            if "/Account/" in final:
-                _LOGGER.warning("HOFOR billing: %s sent to login, stopping", path)
-                return
-            p = _PageParser()
-            t = _TableText()
-            try:
-                p.feed(html)
-                t.feed(html)
-            except Exception:  # noqa: BLE001
-                pass
-            links = [
-                (h, txt)
-                for h, txt in p.links
-                if h.startswith("/") and not _NEVER.search(h) and not _NEVER.search(txt)
-            ]
-            _LOGGER.warning(
-                "HOFOR billing page %s title=%r links=%s forms=%s rows=%s money=%s",
-                urlparse(final).path,
-                p.title.strip()[:60],
-                links[:60],
-                [f.get("action") for f in p.forms],
-                t.rows[:40],
-                t.text[:40],
+            listed.append(
+                {"forfald": doc["due"], "type": doc["kind"], "beløb": amount, "betalt": doc["paid"]}
             )
-            if "/Document" in final:
-                js = "\n".join(p.inline_js)
-                _LOGGER.warning(
-                    "HOFOR billing doc-links data=%s js_urls=%s ajax=%s selects=%s pdf_hrefs=%s",
-                    sorted(p.data_attrs)[:30],
-                    sorted(set(_URL_IN_JS.findall(js)))[:40],
-                    sorted(set(_AJAX_HINT.findall(js)))[:20],
-                    p.selects,
-                    [h for h, _ in p.links if "pdf" in h.lower() or "Document/" in h][:20],
-                )
-                for m in sorted(set(re.findall(r'(?:href|onclick|data-[a-z-]+)="([^"]*(?:Pdf|PDF|pdf|Show|Get)[^"]*)"', html)))[:20]:
-                    _LOGGER.warning("HOFOR billing doc-attr %s", m[:200])
-                for doc in parse_documents(html):
-                    if not doc["due"].endswith("2026") or not doc["arcdocid"]:
-                        continue
-                    pdf = await self.get_document(doc)
-                    _LOGGER.warning(
-                        "HOFOR billing pdf %s %s %s bytes=%s text=%s",
-                        doc["number"], doc["kind"], doc["amount"], len(pdf),
-                        pdf_text(pdf)[:6000],
-                    )
-            for h, txt in links:
-                base = h.split("#")[0]
-                if base and base not in seen and (
-                    _BILLING_WORDS.search(h) or _BILLING_WORDS.search(txt)
-                ):
-                    if "GetDocumentsCsv" not in base:
-                        queue.append(base)
+            if not doc["arcdocid"]:
+                continue
+            text = re.sub(r"\s*\|\s*", " ", pdf_text(await self.get_document(doc)))
+            for m in _ACONTO_LINE.finditer(text):
+                start = m.group(2)
+                if start.endswith(str(year)):
+                    aconto[(m.group(1), start)] = _money(m.group(4)) or 0.0
+            subs = [_money(x) for x in re.findall(r"Abonnement (-?[\d.]+,\d\d)", text)]
+            period = _ACONTO_LINE.search(text)
+            if subs and period:
+                days = (_dmy(period.group(3)) - _dmy(period.group(2))).days + 1
+                if days > 0:
+                    fixed_year = round(subs[-1] * 365 / days * 1.25, 2)
+        return {
+            "year": year,
+            "paid": round(paid, 2),
+            "aconto": round(sum(aconto.values()), 2),
+            "aconto_parts": {f"{k[0]} fra {k[1]}": v for k, v in aconto.items()},
+            "fixed_year": fixed_year,
+            "documents": listed,
+        }
 
     async def sso_forbrug(self) -> tuple[str, str]:
         """Sign on to hofor-forbrug.dk through Tastselv Service. Returns (url, html)."""

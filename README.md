@@ -35,3 +35,8 @@ Fjernvarmen læses igen fra 1. januar ved hver opdatering, så dage portalen ret
 Portalens egne månedstal vises på sensoren som `portal_måneder` / `portal_i_år`.
 
 Prognosen for resten af året bruger gennemsnittet af de seneste 28 dage med data.
+
+### Vandregninger fra HOFOR (fra 1.3.0)
+Én gang i døgnet læser integrationen listen over regninger på Tastselv Service og teksten i årets PDF-regninger
+(den kalder aldrig log-ud-siden). Derfra kommer aconto for året (de "Aconto for ... i perioden"-linjer, der starter
+i året), hvad der er betalt i året og abonnementet. Økonomi bruger de tal for vand i stedet for de manuelle felter.
