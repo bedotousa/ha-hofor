@@ -224,4 +224,8 @@ class MoneySensor(CoordinatorEntity[EconomyCoordinator], SensorEntity):
             attrs["data_til"] = info.get("last_day")
             attrs["faste_udgifter_pr_år"] = round(info.get("fixed_year") or 0, 2)
             attrs["forbrugsafhængig_udgift_i_år"] = round(info.get("variable") or 0, 2)
+            if self._value == "cost":
+                attrs["måneder"] = info.get("months")
+                if info.get("tariff_periods") is not None:
+                    attrs["nettarif_perioder"] = info["tariff_periods"]
         return attrs

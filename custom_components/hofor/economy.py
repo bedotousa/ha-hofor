@@ -362,6 +362,9 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
                 m = months.setdefault(s.strftime("%Y-%m"), {"forbrug": 0.0, "kr": 0.0})
                 m["forbrug"] += c
                 m["kr"] += c * self.unit_price(util, s)
+                if util.key == "el":
+                    m["spot"] = m.get("spot", 0.0) + c * self._spot_at(s)
+                    m["tarif"] = m.get("tarif", 0.0) + c * self._tariff_at(s)
             with_data = [s for s, c in year_rows if c]
             last_day = max(with_data).date() if with_data else None
 
@@ -418,9 +421,18 @@ class EconomyCoordinator(DataUpdateCoordinator[dict]):
                 "last_day": last_day.isoformat() if last_day else None,
                 "daily_avg": daily_avg,
                 "months": {
-                    k: {"forbrug": round(v["forbrug"], 3), "kr": round(v["kr"], 2)}
+                    k: {
+                        "forbrug": round(v["forbrug"], 3),
+                        "kr": round(v["kr"], 2),
+                        **({
+                            "kr_pr_enhed": round(v["kr"] / v["forbrug"], 3),
+                            "spot_gns_ekskl_moms": round(v["spot"] / v["forbrug"], 3),
+                            "tarif_gns_ekskl_moms": round(v["tarif"] / v["forbrug"], 3),
+                        } if "spot" in v and v["forbrug"] else {}),
+                    }
                     for k, v in months.items()
                 },
+                "tariff_periods": len(self._grid_periods) if util.key == "el" else None,
             }
 
         parts = [v for v in result.values() if v]
