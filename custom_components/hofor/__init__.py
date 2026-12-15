@@ -21,8 +21,10 @@ from .const import (
     CONF_EK_METER,
     CONF_EK_URL,
     CONF_KIND,
+    KIND_ECONOMY,
     KIND_ENERGYKEY,
 )
+from .economy import EconomyCoordinator
 from .coordinator import HoforCoordinator
 from .ek_api import DEFAULT_EK_URL, EnergyKeyClient
 from .ek_coordinator import EnergyKeyCoordinator
@@ -30,10 +32,17 @@ from .ek_coordinator import EnergyKeyCoordinator
 _LOGGER = logging.getLogger(__name__)
 KEEPALIVE_INTERVAL = timedelta(minutes=5)
 PLATFORMS = [Platform.SENSOR]
+ECONOMY_PLATFORMS = [Platform.SENSOR, Platform.NUMBER]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up from a config entry."""
+    if entry.data.get(CONF_KIND) == KIND_ECONOMY:
+        economy = EconomyCoordinator(hass, entry)
+        await economy.async_config_entry_first_refresh()
+        entry.runtime_data = economy
+        await hass.config_entries.async_forward_entry_setups(entry, ECONOMY_PLATFORMS)
+        return True
     if entry.data.get(CONF_KIND) == KIND_ENERGYKEY:
         client = EnergyKeyClient(
             async_create_clientsession(hass),
@@ -96,4 +105,5 @@ async def _safe_logged_in(client: HoforClient) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    platforms = ECONOMY_PLATFORMS if entry.data.get(CONF_KIND) == KIND_ECONOMY else PLATFORMS
+    return await hass.config_entries.async_unload_platforms(entry, platforms)

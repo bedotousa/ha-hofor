@@ -24,7 +24,8 @@
         "title": "Vælg forsyning",
         "menu_options": {
           "hofor": "HOFOR (vand, kundenummer + BS-nummer)",
-          "energykey": "Fjernvarme via EnergyKey (fx Albertslund Forsyning)"
+          "energykey": "Fjernvarme via EnergyKey (fx Albertslund Forsyning)",
+          "economy": "Økonomi (årsoverblik over udgifter og aconto)"
         }
       },
       "energykey": {
@@ -42,6 +43,10 @@
         "data": {
           "ek_meter_number": "Målernummer"
         }
+      },
+      "economy": {
+        "title": "Økonomi",
+        "description": "Laver et årsoverblik over udgifter til el, vand og varme ud fra målerne i Energi-dashboardet. Priser og aconto sættes bagefter på enheden Økonomi."
       }
     },
     "error": {

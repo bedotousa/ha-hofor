@@ -15,3 +15,17 @@ Samme integration kan også hente fjernvarme fra forsyninger, der bruger EnergyK
 (fx Albertslund Forsyning, `albertslundforsyning.wt.energykey.dk`). Vælg "Fjernvarme via EnergyKey"
 når du tilføjer integrationen, og log ind med kundenummer og målernummer. Daglige værdier fra
 1. januar 2026 lægges i statistikken `hofor:ek_...`, som kan vælges i Energi-dashboardet.
+
+## Økonomi (fra 1.2.0)
+
+Vælg "Økonomi" når du tilføjer integrationen. Den læser de målere, Energi-dashboardet bruger
+(el, vand og fjernvarme), og laver et årsoverblik på enheden **Økonomi**:
+
+- `… forbrug i år`, `… udgift i år`, `… forventet udgift hele året`, `… aconto betalt i år` og
+  `… forventet efterregning` for El, Vand, Varme og I alt (plus = du skal betale, minus = du får penge tilbage).
+- Statistikkerne `hofor:cost_el`, `hofor:cost_vand` og `hofor:cost_varme` (kr), som kan vælges som
+  omkostning i Energi-dashboardet.
+- Indstillinger (talfelter på enheden): pris pr. kWh/m³, faste udgifter pr. år, aconto pr. år og antal rater.
+  Varme bruger Albertslund Forsynings MWh-takst pr. måned for 2026 og kW-takst × effekt + målertakst.
+
+Prognosen for resten af året bruger gennemsnittet af de seneste 28 dage med data.

@@ -16,12 +16,42 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import HoforCoordinator
 from .ek_coordinator import EnergyKeyCoordinator
+from .economy import UTILITIES, EconomyCoordinator
+
+ECONOMY_SENSORS = (
+    # (value key, name, icon)
+    ("cost", "udgift i år", "mdi:cash-multiple"),
+    ("expected", "forventet udgift hele året", "mdi:crystal-ball"),
+    ("paid", "aconto betalt i år", "mdi:cash-check"),
+    ("settlement", "forventet efterregning", "mdi:scale-balance"),
+)
+
+
+def economy_device() -> DeviceInfo:
+    return DeviceInfo(
+        identifiers={(DOMAIN, "economy")},
+        name="Økonomi",
+        manufacturer="ha-hofor",
+        model="Årsoverblik",
+    )
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
+    if isinstance(coordinator, EconomyCoordinator):
+        entities: list[SensorEntity] = []
+        for util in UTILITIES:
+            entities.append(UsedThisYearSensor(coordinator, util))
+            entities.extend(
+                MoneySensor(coordinator, util.key, util.name, *spec) for spec in ECONOMY_SENSORS
+            )
+        entities.extend(
+            MoneySensor(coordinator, "total", "I alt", *spec) for spec in ECONOMY_SENSORS
+        )
+        async_add_entities(entities)
+        return
     if isinstance(coordinator, EnergyKeyCoordinator):
         async_add_entities(
             HeatLatestDaySensor(coordinator, key) for key in (coordinator.data or {})
@@ -101,3 +131,89 @@ class HeatLatestDaySensor(CoordinatorEntity[EnergyKeyCoordinator], SensorEntity)
     def extra_state_attributes(self):
         info = (self.coordinator.data or {}).get(self._key, {})
         return {"dato": info.get("latest_day"), "statistik_id": info.get("statistic_id")}
+
+
+class UsedThisYearSensor(CoordinatorEntity[EconomyCoordinator], SensorEntity):
+    """Consumption since 1 January, from the Energy dashboard's statistic."""
+
+    _attr_has_entity_name = True
+    _attr_state_class = SensorStateClass.TOTAL
+
+    def __init__(self, coordinator: EconomyCoordinator, util) -> None:
+        super().__init__(coordinator)
+        self._key = util.key
+        self._attr_unique_id = f"economy_{util.key}_used"
+        self._attr_name = f"{util.name} forbrug i år"
+        self._attr_native_unit_of_measurement = util.unit
+        self._attr_device_class = (
+            SensorDeviceClass.WATER if util.unit == "m³" else SensorDeviceClass.ENERGY
+        )
+        self._attr_suggested_display_precision = 1 if util.unit != "MWh" else 2
+        self._attr_device_info = economy_device()
+
+    @property
+    def _info(self):
+        return (self.coordinator.data or {}).get(self._key)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._info is not None
+
+    @property
+    def native_value(self):
+        return self._info["used"] if self._info else None
+
+    @property
+    def extra_state_attributes(self):
+        info = self._info or {}
+        return {
+            "data_til": info.get("last_day"),
+            "statistik_id": info.get("statistic_id"),
+            "gns_pr_dag": round(info.get("daily_avg") or 0, 4),
+            "måneder": info.get("months"),
+        }
+
+
+class MoneySensor(CoordinatorEntity[EconomyCoordinator], SensorEntity):
+    """Kroner: so far, expected for the year, aconto paid, expected settlement."""
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_suggested_display_precision = 0
+
+    def __init__(self, coordinator: EconomyCoordinator, key, label, value, name, icon) -> None:
+        super().__init__(coordinator)
+        self._key = key
+        self._value = value
+        self._attr_unique_id = f"economy_{key}_{value}"
+        self._attr_name = f"{label} {name}"
+        self._attr_icon = icon
+        self._attr_native_unit_of_measurement = coordinator.hass.config.currency or "DKK"
+        self._attr_device_info = economy_device()
+
+    @property
+    def _info(self):
+        return (self.coordinator.data or {}).get(self._key)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._info is not None
+
+    @property
+    def native_value(self):
+        info = self._info
+        if not info or info.get(self._value) is None:
+            return None
+        return round(info[self._value], 2)
+
+    @property
+    def extra_state_attributes(self):
+        info = self._info or {}
+        attrs = {"aconto_hele_året": info.get("aconto_year")}
+        if self._value == "settlement":
+            attrs["forklaring"] = "Plus = du skal betale ekstra, minus = du får penge tilbage"
+        if self._key != "total":
+            attrs["data_til"] = info.get("last_day")
+            attrs["faste_udgifter_pr_år"] = round(info.get("fixed_year") or 0, 2)
+            attrs["forbrugsafhængig_udgift_i_år"] = round(info.get("variable") or 0, 2)
+        return attrs
